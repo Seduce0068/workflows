@@ -70,7 +70,8 @@ jobs:
 - 呼び出し側で `permissions: contents: read` と `concurrency` を設定する。
 - `Cargo.lock` をコミットしていないリポジトリは `locked: false` を指定する。
 - テスト用の環境変数は `env_vars` で渡す（呼び出し側の `env:` は再利用側へ
-  伝播しない）。
+  伝播しない）。KEY は英数字と `_`、VALUE は英数字と `_./:+@%,=` と空白のみを
+  許可し、範囲外はワークフロー冒頭で失敗する。
 - 参照はタグ `v1` にピン留めする。互換を保つ更新はタグを付け替え
   （`git tag -f v1 && git push -f origin v1`）、破壊的変更は `v2` を切る。
 - このリポジトリは public（2026-10-17 公開、2026-12-04 に再公開）。public・private を問わず
