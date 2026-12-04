@@ -36,7 +36,7 @@ on:
         type: string
         default: ""
       env_vars:
-        description: "ゲート前に $GITHUB_ENV へ書き込む環境変数（KEY=VALUE を行区切り、任意）"
+        description: "ゲート前に $GITHUB_ENV へ書き込む環境変数（KEY=VALUE を行区切り、任意。KEY は英数字と _、VALUE は英数字と _./:+@%,= と空白のみ）"
         required: false
         type: string
         default: ""
@@ -79,6 +79,26 @@ jobs:
       - name: チェックアウト
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # 入力値は run: へ直接埋め込まず env: で渡し、ここで許可リスト検証する。
+      - name: 入力値の検証
+        env:
+          RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
+          ENV_VARS: ${{ inputs.env_vars }}
+        run: |
+          set -euo pipefail
+          toolchain_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          env_line_re='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$'
+          if [[ ! "$RUST_TOOLCHAIN" =~ $toolchain_re ]]; then
+            echo "::error::rust_toolchain に使用できない文字が含まれています: $RUST_TOOLCHAIN"
+            exit 1
+          fi
+          while IFS= read -r line; do
+            if [[ -n "$line" && ! "$line" =~ $env_line_re ]]; then
+              echo "::error::env_vars の行が KEY=VALUE 形式または許可文字の範囲外です: $line"
+              exit 1
+            fi
+          done <<< "$ENV_VARS"
+
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
       # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
       - name: ディスクを空ける
@@ -102,7 +122,7 @@ jobs:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
         run: |
           set -euo pipefail
-          # 入力をシェルへ直接展開せず、env 経由で受け取って検証する。
+          # 二重防御: 冒頭の検証に加え、利用直前に再確認する。
           if ! [[ "$RUST_TOOLCHAIN" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
             echo 'invalid rust_toolchain value' >&2
             exit 1
