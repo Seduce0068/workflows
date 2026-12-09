@@ -143,3 +143,7 @@ jobs:
 ## ライセンス
 
 `AGPL-3.0-or-later`（[LICENSE](LICENSE) を参照）。
+
+## サプライチェーン固定方針
+
+- 外部 Action はコミット SHA で固定し、`cargo-audit` や `betterleaks` のように実行時取得するツールもバージョンタグ（例: `cargo-audit@0.23.0`、`v1.10.1`）を明示固定する。
