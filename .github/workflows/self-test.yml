@@ -44,3 +44,15 @@ jobs:
 
   secret-gates:
     uses: ./.github/workflows/secret-gates.yml
+
+  gates-windows:
+    uses: ./.github/workflows/rust-gates.yml
+    with:
+      runner: windows-latest
+      working_directory: fixtures/hello
+
+  gates-macos:
+    uses: ./.github/workflows/rust-gates.yml
+    with:
+      runner: macos-latest
+      working_directory: fixtures/hello
