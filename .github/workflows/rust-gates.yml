@@ -81,6 +81,7 @@ jobs:
 
       # 入力値は run: へ直接埋め込まず env: で渡し、ここで許可リスト検証する。
       - name: 入力値の検証
+        shell: bash
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           ENV_VARS: ${{ inputs.env_vars }}
@@ -102,6 +103,8 @@ jobs:
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
       # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
       - name: ディスクを空ける
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -109,7 +112,8 @@ jobs:
           df -h
 
       - name: 追加の apt パッケージ
-        if: inputs.apt_packages != ''
+        if: runner.os == 'Linux' && inputs.apt_packages != ''
+        shell: bash
         env:
           APT_PACKAGES: ${{ inputs.apt_packages }}
         run: |
@@ -118,6 +122,7 @@ jobs:
           echo "$APT_PACKAGES" | xargs sudo apt-get install -y --no-install-recommends
 
       - name: Rust ツールチェーン
+        shell: bash
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
         run: |
@@ -133,6 +138,7 @@ jobs:
 
       - name: 追加ターゲット（wasm32 等）
         if: inputs.wasm_targets != ''
+        shell: bash
         env:
           TARGETS: ${{ inputs.wasm_targets }}
         run: |
@@ -146,6 +152,7 @@ jobs:
 
       - name: 環境変数（追加）
         if: inputs.env_vars != ''
+        shell: bash
         env:
           ENV_VARS: ${{ inputs.env_vars }}
         run: |
@@ -165,14 +172,17 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: 型チェック（check）
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         run: cargo check --all-targets $LOCKED_FLAG
 
       - name: テスト（test）
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         run: cargo test --all-targets $LOCKED_FLAG
 
       - name: lint（clippy）
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         env:
           CLIPPY_ARGS: ${{ inputs.clippy_args }}
@@ -191,6 +201,7 @@ jobs:
 
       - name: 追加ゲート
         if: inputs.extra_gates != ''
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         run: |
           set -euo pipefail
