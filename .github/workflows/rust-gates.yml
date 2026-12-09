@@ -85,10 +85,13 @@ jobs:
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           ENV_VARS: ${{ inputs.env_vars }}
+          APT_PACKAGES: ${{ inputs.apt_packages }}
+          RUNNER_OS: ${{ runner.os }}
         run: |
           set -euo pipefail
           toolchain_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
           env_line_re='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$'
+          pkg_re='^[a-z0-9][a-z0-9+.-]*$'
           if [[ ! "$RUST_TOOLCHAIN" =~ $toolchain_re ]]; then
             echo "::error::rust_toolchain に使用できない文字が含まれています: $RUST_TOOLCHAIN"
             exit 1
@@ -99,6 +102,22 @@ jobs:
               exit 1
             fi
           done <<< "$ENV_VARS"
+          packages=()
+          while IFS= read -r raw; do
+            pkg=${raw%%#*}
+            pkg=${pkg//[[:space:]]/}
+            [ -z "$pkg" ] && continue
+            if [[ ! "$pkg" =~ $pkg_re ]]; then
+              echo "::error::apt_packages に使用できないパッケージ名があります: $pkg"
+              exit 1
+            fi
+            packages+=("$pkg")
+          done <<< "$APT_PACKAGES"
+          if [[ ${#packages[@]} -gt 0 && "$RUNNER_OS" != "Linux" ]]; then
+            echo "::error::apt_packages は Linux ランナーでのみ使用できます"
+            exit 1
+          fi
+          printf 'SANITIZED_APT_PACKAGES=%s\n' "${packages[*]-}" >> "$GITHUB_ENV"
 
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
       # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
@@ -114,12 +133,12 @@ jobs:
       - name: 追加の apt パッケージ
         if: runner.os == 'Linux' && inputs.apt_packages != ''
         shell: bash
-        env:
-          APT_PACKAGES: ${{ inputs.apt_packages }}
         run: |
           set -euo pipefail
+          read -r -a packages <<< "$SANITIZED_APT_PACKAGES"
+          [ ${#packages[@]} -eq 0 ] && exit 0
           sudo apt-get update
-          echo "$APT_PACKAGES" | xargs sudo apt-get install -y --no-install-recommends
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
       - name: Rust ツールチェーン
         shell: bash
@@ -168,6 +187,7 @@ jobs:
           done <<< "$ENV_VARS"
 
       - name: 整形（fmt）
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         run: cargo fmt --all -- --check
 
@@ -196,6 +216,7 @@ jobs:
 
       - name: 依存監査（cargo audit）
         if: inputs.audit
+        shell: bash
         working-directory: ${{ inputs.working_directory }}
         run: cargo audit
 
