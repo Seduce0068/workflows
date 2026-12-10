@@ -224,6 +224,12 @@ jobs:
         if: inputs.extra_gates != ''
         shell: bash
         working-directory: ${{ inputs.working_directory }}
+        # 追加ゲートは呼び出し側のリポジトリ相対コマンドを実行する。GitHub API
+        # を読むゲート（例: check-workflow-pins）は未認証だとレート制限で
+        # fail-closed に落ちるため、呼び出し元が付与した権限の範囲で
+        # GITHUB_TOKEN を渡す。トークンは GitHub がログ上で自動マスクする。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           ${{ inputs.extra_gates }}
