@@ -1,0 +1,237 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（セキュリティ・PII・identity ゲート）。
+#
+# - mode=diff（デフォルト、PR/push 向け）: 差分範囲の author/committer noreply 検証、
+#   汎用+Secret PII 正規表現ゲート、betterleaks 差分スキャン、変更画像の OCR 補助（非ブロッキング）。
+# - mode=full（週次 schedule / workflow_dispatch 向け）: 全履歴の identity + betterleaks 走査。
+name: Security gates
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "実行モード（diff または full）"
+        required: false
+        type: string
+        default: diff
+      base_sha:
+        description: "diff モード時の比較元 SHA（未指定時は自動判定）"
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: "diff モード時の比較先 SHA（未指定時は github.sha）"
+        required: false
+        type: string
+        default: ""
+      betterleaks_version:
+        description: "導入する Betterleaks のバージョン（v1.x タグ）"
+        required: false
+        type: string
+        default: v1.10.1
+      go_version:
+        description: "go install に使う Go ツールチェーン"
+        required: false
+        type: string
+        default: "1.26"
+      runner:
+        description: "実行するランナー"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 15
+    secrets:
+      HYGIENE_PII_PATTERNS:
+        description: "固有 PII 正規表現リスト（1行1正規表現、省略時は汎用パターンのみ検査）"
+        required: false
+
+jobs:
+  diff-gates:
+    if: inputs.mode == 'diff'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト（全履歴）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: コミット範囲の決定
+        id: range
+        shell: bash
+        env:
+          INPUT_BASE: ${{ inputs.base_sha }}
+          INPUT_HEAD: ${{ inputs.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          HEAD="${INPUT_HEAD:-$CUR_SHA}"
+          if [ -n "$INPUT_BASE" ] && git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null; then
+            echo "spec=${INPUT_BASE}..${HEAD}" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            echo "spec=${PR_BASE}..${PR_HEAD}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            echo "spec=${PUSH_BEFORE}..${HEAD}" >> "$GITHUB_OUTPUT"
+          else
+            echo "spec=${HEAD}^!" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Identity 検査（author / committer 両方）
+        shell: bash
+        env:
+          ALLOWED_EMAIL_REGEX: '^[0-9]+\+[^@]+@users\.noreply\.github\.com$|^noreply@github\.com$'
+          SPEC: ${{ steps.range.outputs.spec }}
+        run: |
+          set -euo pipefail
+          bad="$(git log --format='%H %ae %ce' "$SPEC" | while read -r sha ae ce; do
+            if [[ ! "$ae" =~ $ALLOWED_EMAIL_REGEX ]] || [[ ! "$ce" =~ $ALLOWED_EMAIL_REGEX ]]; then
+              echo "$sha"
+            fi
+          done)"
+          if [ -n "$bad" ]; then
+            echo "::error::許可外メール（author/committer）を検知しました:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: PII 正規表現ゲート（汎用 + Secret 固有パターン）
+        shell: bash
+        env:
+          SPEC: ${{ steps.range.outputs.spec }}
+          SECRET_PATTERNS: ${{ secrets.HYGIENE_PII_PATTERNS }}
+        run: |
+          set -euo pipefail
+          GENERIC='(/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|[a-zA-Z0-9._-]+\.ts\.net)'
+          ADDED="$(git log -p --unified=0 "$SPEC" | awk '
+            /^commit / { c=$2; next }
+            /^\+\+\+ b\// { f=substr($0,7); next }
+            /^\+[^+]/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
+          ')"
+          [ -z "$ADDED" ] && exit 0
+
+          if hit="$(printf '%s\n' "$ADDED" | grep -En "$GENERIC" | cut -d: -f1-3 | head -n 10)" && [ -n "$hit" ]; then
+            echo "::error::汎用 PII パターンを検知しました:"
+            echo "$hit"
+            exit 1
+          fi
+
+          if [ -n "$SECRET_PATTERNS" ]; then
+            PAT_FILE="$(mktemp)"
+            trap 'rm -f "$PAT_FILE"' EXIT
+            printf '%s\n' "$SECRET_PATTERNS" | grep -Ev '^\s*(#|$)' > "$PAT_FILE" || true
+            if [ -s "$PAT_FILE" ]; then
+              if hit="$(printf '%s\n' "$ADDED" | grep -Enf "$PAT_FILE" | cut -d: -f1-3 | head -n 10)" && [ -n "$hit" ]; then
+                echo "::error::固有 PII パターンを検知しました（一致文字列は非表示）:"
+                echo "$hit"
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Go ツールチェーン
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: false
+
+      - name: Betterleaks の導入
+        shell: bash
+        env:
+          VERSION: ${{ inputs.betterleaks_version }}
+        run: |
+          set -euo pipefail
+          go install "github.com/betterleaks/betterleaks@${VERSION}"
+          "$(go env GOPATH)/bin/betterleaks" --version
+
+      - name: Betterleaks 差分スキャン
+        shell: bash
+        env:
+          SPEC: ${{ steps.range.outputs.spec }}
+        run: |
+          set -euo pipefail
+          bin="$(go env GOPATH)/bin/betterleaks"
+          "$bin" git --no-banner --redact --exit-code 1 --log-opts "$SPEC" .
+
+      - name: 変更画像の OCR 補助（非ブロッキング）
+        shell: bash
+        env:
+          SPEC: ${{ steps.range.outputs.spec }}
+        run: |
+          set -euo pipefail
+          IMGS="$(git diff --name-only --diff-filter=ACMR "$SPEC" | grep -Ei '\.(png|jpe?g|webp)$' || true)"
+          if [ -z "$IMGS" ]; then
+            echo "変更画像なし"
+            exit 0
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr >/dev/null
+          {
+            echo "### 変更画像の OCR 抽出結果（目視レビュー補助）"
+            echo "tesseract は小文字を見落とすため、必ず画像本体を目視確認してください。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r img; do
+            [ -f "$img" ] || continue
+            echo "::warning file=${img}::画像が追加/変更されました。OS ユーザー名・実機スペックのマスクを目視確認してください。"
+            echo "#### ${img}" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tesseract "$img" stdout --psm 6 2>/dev/null | head -n 40 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done <<< "$IMGS"
+
+  full-history-audit:
+    if: inputs.mode == 'full'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト（全履歴）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: 全履歴 Identity 検査（author / committer）
+        shell: bash
+        env:
+          ALLOWED_EMAIL_REGEX: '^[0-9]+\+[^@]+@users\.noreply\.github\.com$|^noreply@github\.com$'
+        run: |
+          set -euo pipefail
+          bad="$(git log --all --format='%H %ae %ce' | while read -r sha ae ce; do
+            if [[ ! "$ae" =~ $ALLOWED_EMAIL_REGEX ]] || [[ ! "$ce" =~ $ALLOWED_EMAIL_REGEX ]]; then
+              echo "$sha"
+            fi
+          done)"
+          if [ -n "$bad" ]; then
+            echo "::error::履歴内に許可外メールを検知しました:"
+            echo "$bad" | head -n 20
+            exit 1
+          fi
+
+      - name: Go ツールチェーン
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: false
+
+      - name: Betterleaks の導入
+        shell: bash
+        env:
+          VERSION: ${{ inputs.betterleaks_version }}
+        run: |
+          set -euo pipefail
+          go install "github.com/betterleaks/betterleaks@${VERSION}"
+          "$(go env GOPATH)/bin/betterleaks" --version
+
+      - name: 全履歴 Betterleaks スキャン
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$(go env GOPATH)/bin/betterleaks" git --no-banner --redact --exit-code 1 .
