@@ -132,6 +132,69 @@ jobs:
   スキャンして回帰テストする。
 - スキャナは全履歴を読むため、checkout では `fetch-depth: 0` を使う。
 
+## security-gates.yml
+
+セキュリティ・PII・identity ゲート。PR/push 向けの差分検査（`mode: diff`）と、
+定期監査・手動実行向けの全履歴検査（`mode: full`）の 2 モードを提供する。
+
+- `mode: diff`（既定）:
+  1. コミット範囲の author / committer が GitHub noreply メールであるかを検証
+  2. 追加行に対する汎用 PII 正規表現ゲート（ホームパス、`.ts.net` 等）と Secret 固有 PII 正規表現（`HYGIENE_PII_PATTERNS`）の検査（`hygiene-allow:` コメントで明示除外可）
+  3. Betterleaks による差分スキャン（`--no-banner --redact --exit-code 1`）
+  4. 変更画像（`png`, `jpg`, `jpeg`, `webp`, `gif`, `bmp`）の検出と警告、および Linux ランナー上での `tesseract-ocr` による非ブロッキング OCR 補助出力
+- `mode: full`:
+  1. 全履歴の author / committer noreply メール検証
+  2. Betterleaks による全履歴スキャン（`--no-banner --redact --exit-code 1`）
+
+呼び出し例:
+
+```yaml
+permissions:
+  contents: read
+
+concurrency:
+  group: security-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diff-gates:
+    if: github.event_name != 'schedule'
+    uses: Seduce0068/workflows/.github/workflows/security-gates.yml@v1
+    with:
+      mode: diff
+    secrets:
+      HYGIENE_PII_PATTERNS: ${{ secrets.HYGIENE_PII_PATTERNS }}
+
+  full-audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: Seduce0068/workflows/.github/workflows/security-gates.yml@v1
+    with:
+      mode: full
+```
+
+### 入力
+
+| 名前 | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `mode` | string | `diff` | 実行モード（`diff` または `full`。それ以外は fail-closed で失敗） |
+| `base_sha` | string | `""` | `diff` モード時の比較元 SHA（未指定時は自動判定） |
+| `head_sha` | string | `""` | `diff` モード時の比較先 SHA（未指定時は `github.sha`） |
+| `betterleaks_version` | string | `v1.10.1` | 導入する Betterleaks の v1 タグ |
+| `go_version` | string | `1.26` | `go install` に使う Go ツールチェーン |
+| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `timeout_minutes` | number | `15` | ジョブのタイムアウト（分） |
+
+### シークレット
+
+| 名前 | 必須 | 説明 |
+| --- | --- | --- |
+| `HYGIENE_PII_PATTERNS` | 任意 | 固有 PII 正規表現リスト（1 行 1 正規表現、`#` 行と空行は無視。省略時は汎用パターンのみ検査） |
+
+### 運用メモ
+
+- `inputs.mode` が `diff` / `full` 以外の値のときは `validate-inputs` ジョブがエラー終了する（fail-closed）。
+- 変更画像の OCR 補助は `tesseract-ocr` 導入を含めて `runner.os == 'Linux'` のときのみ実行され、非ブロッキング（警告と `$GITHUB_STEP_SUMMARY` への出力のみ）。
+
 ## 公開リポジトリの注意
 
 - このリポジトリは public。シークレット、個人情報、内部 URL を置かない。
