@@ -91,7 +91,7 @@ jobs:
           set -euo pipefail
           toolchain_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
           env_line_re='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$'
-          pkg_re='^[a-z0-9][a-z0-9+.-]*$'
+          pkg_re='^[A-Za-z0-9][A-Za-z0-9.+-]*(:[A-Za-z0-9][A-Za-z0-9-]*)?$'
           if [[ ! "$RUST_TOOLCHAIN" =~ $toolchain_re ]]; then
             echo "::error::rust_toolchain に使用できない文字が含まれています: $RUST_TOOLCHAIN"
             exit 1
@@ -102,22 +102,26 @@ jobs:
               exit 1
             fi
           done <<< "$ENV_VARS"
-          packages=()
-          while IFS= read -r raw; do
-            pkg=${raw%%#*}
-            pkg=${pkg//[[:space:]]/}
-            [ -z "$pkg" ] && continue
-            if [[ ! "$pkg" =~ $pkg_re ]]; then
-              echo "::error::apt_packages に使用できないパッケージ名があります: $pkg"
-              exit 1
-            fi
-            packages+=("$pkg")
+          pkgs=()
+          while IFS= read -r raw || [[ -n "$raw" ]]; do
+            line=${raw%%#*}
+            line=${line//$'\r'/}
+            IFS=$' \t' read -r -a line_pkgs <<< "$line"
+            [ ${#line_pkgs[@]} -eq 0 ] && continue
+            for pkg in "${line_pkgs[@]}"; do
+              [ -z "$pkg" ] && continue
+              if [[ ! "$pkg" =~ $pkg_re ]]; then
+                echo "::error::apt_packages に使用できないパッケージ名があります: $pkg"
+                exit 1
+              fi
+              pkgs+=("$pkg")
+            done
           done <<< "$APT_PACKAGES"
-          if [[ ${#packages[@]} -gt 0 && "$RUNNER_OS" != "Linux" ]]; then
+          if [[ ${#pkgs[@]} -gt 0 && "$RUNNER_OS" != "Linux" ]]; then
             echo "::error::apt_packages は Linux ランナーでのみ使用できます"
             exit 1
           fi
-          printf 'SANITIZED_APT_PACKAGES=%s\n' "${packages[*]-}" >> "$GITHUB_ENV"
+          (IFS=' '; printf 'SANITIZED_APT_PACKAGES=%s\n' "${pkgs[*]-}") >> "$GITHUB_ENV"
 
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
       # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
@@ -135,10 +139,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          read -r -a packages <<< "$SANITIZED_APT_PACKAGES"
-          [ ${#packages[@]} -eq 0 ] && exit 0
+          pkg_re='^[A-Za-z0-9][A-Za-z0-9.+-]*(:[A-Za-z0-9][A-Za-z0-9-]*)?$'
+          IFS=' ' read -r -a pkgs <<< "${SANITIZED_APT_PACKAGES:-}"
+          [ ${#pkgs[@]} -eq 0 ] && exit 0
+          for pkg in "${pkgs[@]}"; do
+            if [[ ! "$pkg" =~ $pkg_re ]]; then
+              echo "::error::apt_packages に使用できないパッケージ名があります: $pkg"
+              exit 1
+            fi
+          done
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
 
       - name: Rust ツールチェーン
         shell: bash
