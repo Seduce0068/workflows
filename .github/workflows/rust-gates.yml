@@ -78,6 +78,8 @@ jobs:
     steps:
       - name: チェックアウト
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # 入力値は run: へ直接埋め込まず env: で渡し、ここで許可リスト検証する。
       - name: 入力値の検証
