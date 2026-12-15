@@ -36,7 +36,7 @@ on:
         type: string
         default: ""
       env_vars:
-        description: "ゲート前に $GITHUB_ENV へ書き込む環境変数（KEY=VALUE を行区切り、任意。KEY は英数字と _、VALUE は英数字と _./:+@%,= と空白のみ）"
+        description: "ゲート前に $GITHUB_ENV へ書き込む環境変数（KEY=VALUE を行区切り、任意。KEY は ^[A-Za-z_][A-Za-z0-9_]*、VALUE は英数字と _./:+@%,= と空白とハイフンのみ）"
         required: false
         type: string
         default: ""
