@@ -89,6 +89,7 @@ jobs:
           ENV_VARS: ${{ inputs.env_vars }}
           APT_PACKAGES: ${{ inputs.apt_packages }}
           RUNNER_OS: ${{ runner.os }}
+          CLIPPY_ARGS: ${{ inputs.clippy_args }}
         run: |
           set -euo pipefail
           toolchain_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
@@ -96,6 +97,14 @@ jobs:
           pkg_re='^[A-Za-z0-9][A-Za-z0-9.+-]*(:[A-Za-z0-9][A-Za-z0-9-]*)?$'
           if [[ ! "$RUST_TOOLCHAIN" =~ $toolchain_re ]]; then
             echo "::error::rust_toolchain に使用できない文字が含まれています: $RUST_TOOLCHAIN"
+            exit 1
+          fi
+          if [[ -n "$CLIPPY_ARGS" && ! "$CLIPPY_ARGS" =~ ^[-A-Za-z0-9_:,[:space:]]+$ ]]; then
+            echo "::error::clippy_args に使用できない文字が含まれています"
+            exit 1
+          fi
+          if [[ "$CLIPPY_ARGS" == *";"* || "$CLIPPY_ARGS" == *"|"* || "$CLIPPY_ARGS" == *'$'* || "$CLIPPY_ARGS" == *'`'* ]]; then
+            echo "::error::clippy_args にシェル特殊文字が含まれています"
             exit 1
           fi
           while IFS= read -r line; do
@@ -176,6 +185,10 @@ jobs:
         run: |
           set -euo pipefail
           for target in ${TARGETS//,/ }; do
+            if ! [[ "$target" =~ ^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+$ ]]; then
+              echo "::error::wasm_targets に不正なターゲットがあります: $target"
+              exit 1
+            fi
             rustup target add "$target"
           done
 
