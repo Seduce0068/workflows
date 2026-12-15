@@ -199,7 +199,8 @@ jobs:
           # KEY=VALUE 行のみ許可し、改行・制御文字の混入を拒否する。
           while IFS= read -r line; do
             [ -z "$line" ] && continue
-            if ! [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$ ]]; then
+            env_line_re='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$'
+            if ! [[ "$line" =~ $env_line_re ]]; then
               echo 'invalid env_vars line' >&2
               exit 1
             fi
