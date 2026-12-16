@@ -90,7 +90,7 @@ jobs:
 - 呼び出し側でさらに容量が必要なら、`env_vars` に
   `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_PROFILE_TEST_DEBUG=0`・
   `CARGO_INCREMENTAL=0` を渡す。
-- 秘密情報は渡さない（`secrets` は使わず、入力は `with` のみ）。
+- `secrets` は使わず、入力は `with` のみです。ただし `extra_gates` 実行ステップには `GITHUB_TOKEN`（`contents: read` 権限）が渡ります。extra_gates のコマンド内容次第でトークンが外部送信され得るため、信頼できるコマンドのみ指定してください。
 
 ## secret-gates.yml
 
@@ -140,7 +140,7 @@ jobs:
 - `mode: diff`（既定）:
   1. コミット範囲の author / committer が GitHub noreply メールであるかを検証
   2. 追加行に対する汎用 PII 正規表現ゲート（ホームパス、`.ts.net` 等）と Secret 固有 PII 正規表現（`HYGIENE_PII_PATTERNS`）の検査（`hygiene-allow:` コメントで明示除外可）
-  3. Betterleaks による差分スキャン（`--no-banner --redact --exit-code 1`）
+  3. Betterleaks による差分スキャン（`--no-banner --redact --exit-code 1 --log-opts <比較範囲>`。比較範囲は base_sha / PR base / push before から決まります）
   4. 変更画像（`png`, `jpg`, `jpeg`, `webp`, `gif`, `bmp`）の検出と警告、および Linux ランナー上での `tesseract-ocr` による非ブロッキング OCR 補助出力
 - `mode: full`:
   1. 全履歴の author / committer noreply メール検証
