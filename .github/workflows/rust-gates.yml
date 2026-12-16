@@ -217,7 +217,11 @@ jobs:
             rustup target add "$target"
           done
 
+      # self-hosted ランナーではローカルディスク上に target/ がそのまま残る一方、
+      # リモートキャッシュの圧縮・アップロードが大型ワークスペースで長時間滞留するため、
+      # GitHub ホストランナーでのみ Swatinem/rust-cache を実行する。
       - name: ビルドキャッシュ
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ${{ inputs.working_directory }}
