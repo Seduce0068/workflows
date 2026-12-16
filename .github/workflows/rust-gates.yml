@@ -126,6 +126,10 @@ jobs:
               exit 1
             fi
           done <<< "$ENV_VARS"
+          if [ -n "$WASM_TARGETS" ] && ! [[ "$WASM_TARGETS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]; then
+            echo "::error::wasm_targets の形式が不正です: $WASM_TARGETS"
+            exit 1
+          fi
           pkgs=()
           while IFS= read -r raw || [[ -n "$raw" ]]; do
             line=${raw%%#*}
@@ -224,7 +228,8 @@ jobs:
           # KEY=VALUE 行のみ許可し、改行・制御文字の混入を拒否する。
           while IFS= read -r line; do
             [ -z "$line" ] && continue
-            if ! [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:cntrl:]]*$ ]]; then
+            env_line_re='^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:+@%,= -]*$'
+            if ! [[ "$line" =~ $env_line_re ]]; then
               echo 'invalid env_vars line' >&2
               exit 1
             fi
@@ -278,6 +283,8 @@ jobs:
         # GITHUB_TOKEN を渡す。トークンは GitHub がログ上で自動マスクする。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXTRA_GATES: ${{ inputs.extra_gates }}
         run: |
           set -euo pipefail
-          ${{ inputs.extra_gates }}
+          printf '%s\n' "$EXTRA_GATES" > "$RUNNER_TEMP/extra-gates.sh"
+          bash "$RUNNER_TEMP/extra-gates.sh"

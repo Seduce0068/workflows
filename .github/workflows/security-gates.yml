@@ -98,7 +98,8 @@ jobs:
           elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             echo "spec=${PUSH_BEFORE}..${HEAD}" >> "$GITHUB_OUTPUT"
           else
-            echo "spec=${HEAD}^!" >> "$GITHUB_OUTPUT"
+            echo "::error::比較範囲を特定できません（base_sha / PR base / push before のいずれも解決できません）" >&2
+            exit 1
           fi
 
       - name: Identity 検査（author / committer 両方）
