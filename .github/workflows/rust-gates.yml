@@ -108,6 +108,7 @@ jobs:
             echo "::error::clippy_args にシェル特殊文字が含まれています"
             exit 1
           fi
+          wasm_targets=()
           if [[ -n "$WASM_TARGETS" ]]; then
             IFS=',' read -r -a raw_targets <<< "$WASM_TARGETS"
             for target in ${raw_targets[@]+"${raw_targets[@]}"}; do
@@ -118,18 +119,21 @@ jobs:
                 echo "::error::wasm_targets に使用できないターゲット名が含まれています: $target"
                 exit 1
               fi
+              wasm_targets+=("$target")
             done
           fi
+          SANITIZED_WASM_TARGETS=$(IFS=','; echo "${wasm_targets[*]-}")
           while IFS= read -r line; do
             if [[ -n "$line" && ! "$line" =~ $env_line_re ]]; then
               echo "::error::env_vars の行が KEY=VALUE 形式または許可文字の範囲外です: $line"
               exit 1
             fi
           done <<< "$ENV_VARS"
-          if [ -n "$WASM_TARGETS" ] && ! [[ "$WASM_TARGETS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]; then
+          if [ -n "$SANITIZED_WASM_TARGETS" ] && ! [[ "$SANITIZED_WASM_TARGETS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]; then
             echo "::error::wasm_targets の形式が不正です: $WASM_TARGETS"
             exit 1
           fi
+          printf 'SANITIZED_WASM_TARGETS=%s\n' "$SANITIZED_WASM_TARGETS" >> "$GITHUB_ENV"
           pkgs=()
           while IFS= read -r raw || [[ -n "$raw" ]]; do
             line=${raw%%#*}
@@ -198,7 +202,7 @@ jobs:
         if: inputs.wasm_targets != ''
         shell: bash
         env:
-          TARGETS: ${{ inputs.wasm_targets }}
+          TARGETS: ${{ env.SANITIZED_WASM_TARGETS }}
         run: |
           set -euo pipefail
           IFS=',' read -r -a targets <<< "$TARGETS"
