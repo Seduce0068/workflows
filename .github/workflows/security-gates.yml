@@ -93,6 +93,9 @@ jobs:
           HEAD="${INPUT_HEAD:-$CUR_SHA}"
           if [ -n "$INPUT_BASE" ] && git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null; then
             echo "spec=${INPUT_BASE}..${HEAD}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_BASE" ]; then
+            echo "::error::指定された base_sha が解決できません: ${INPUT_BASE}" >&2
+            exit 1
           elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
             echo "spec=${PR_BASE}..${PR_HEAD}" >> "$GITHUB_OUTPUT"
           elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
