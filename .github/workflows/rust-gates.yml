@@ -101,7 +101,7 @@ jobs:
           fi
           if [[ -n "$WASM_TARGETS" ]]; then
             IFS=',' read -r -a raw_targets <<< "$WASM_TARGETS"
-            for target in "${raw_targets[@]}"; do
+            for target in ${raw_targets[@]+"${raw_targets[@]}"}; do
               target="${target#"${target%%[![:space:]]*}"}"
               target="${target%"${target##*[![:space:]]}"}"
               [ -z "$target" ] && continue
@@ -189,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           IFS=',' read -r -a targets <<< "$TARGETS"
-          for target in "${targets[@]}"; do
+          for target in ${targets[@]+"${targets[@]}"}; do
             target="${target#"${target%%[![:space:]]*}"}"
             target="${target%"${target##*[![:space:]]}"}"
             [ -z "$target" ] && continue
@@ -241,7 +241,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r -a clippy_extra <<< "${CLIPPY_ARGS:-}"
-          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings "${clippy_extra[@]}"
+          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
