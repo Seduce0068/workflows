@@ -89,7 +89,6 @@ jobs:
           WASM_TARGETS: ${{ inputs.wasm_targets }}
           ENV_VARS: ${{ inputs.env_vars }}
           APT_PACKAGES: ${{ inputs.apt_packages }}
-          WASM_TARGETS: ${{ inputs.wasm_targets }}
           RUNNER_OS: ${{ runner.os }}
           CLIPPY_ARGS: ${{ inputs.clippy_args }}
         run: |
