@@ -221,7 +221,7 @@ jobs:
             target="${target#"${target%%[![:space:]]*}"}"
             target="${target%"${target##*[![:space:]]}"}"
             [ -z "$target" ] && continue
-            if ! [[ "$target" =~ ^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+$ ]]; then
+            if ! [[ "$target" =~ ^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+(-[a-z0-9_]+)?$ ]]; then
               echo "::error::wasm_targets に不正なターゲットがあります: $target"
               exit 1
             fi
@@ -282,7 +282,8 @@ jobs:
           CLIPPY_ARGS: ${{ inputs.clippy_args }}
         run: |
           set -euo pipefail
-          read -r -a clippy_extra <<< "${CLIPPY_ARGS:-}"
+          clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
+          read -r -a clippy_extra <<< "$clippy_flat"
           cargo clippy --all-targets $LOCKED_FLAG -- -D warnings ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
