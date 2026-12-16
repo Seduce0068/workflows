@@ -287,4 +287,4 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' "$EXTRA_GATES" > "$RUNNER_TEMP/extra-gates.sh"
-          bash "$RUNNER_TEMP/extra-gates.sh"
+          bash -euo pipefail "$RUNNER_TEMP/extra-gates.sh"
