@@ -50,7 +50,7 @@ jobs:
 
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
-| `apt_packages` | string | `""` | apt で追加導入するパッケージ（空白・改行区切り） |
+| `apt_packages` | string | `""` | apt で追加導入するパッケージ（空白・改行区切り。行内 `#` 以降はコメントとして無視し、`pkg:arch` 形式のアーキテクチャ指定も可） |
 | `rust_toolchain` | string | `stable` | rustup のツールチェーン名 |
 | `wasm_targets` | string | `""` | `rustup target add` する対象（カンマ区切り） |
 | `extra_gates` | string | `""` | 固定ゲートの後に実行する追加コマンド |
@@ -70,7 +70,7 @@ jobs:
 - 呼び出し側で `permissions: contents: read` と `concurrency` を設定する。
 - `Cargo.lock` をコミットしていないリポジトリは `locked: false` を指定する。
 - テスト用の環境変数は `env_vars` で渡す（呼び出し側の `env:` は再利用側へ
-  伝播しない）。KEY は英数字と `_`、VALUE は英数字と `_./:+@%,=` と空白のみを
+  伝播しない）。KEY は `^[A-Za-z_][A-Za-z0-9_]*`、VALUE は英数字と `_./:+@%,=` と空白とハイフンのみを
   許可し、範囲外はワークフロー冒頭で失敗する。
 - 参照はタグ `v1` にピン留めする。互換を保つ更新はタグを付け替え
   （`git tag -f v1 && git push -f origin v1`）、破壊的変更は `v2` を切る。
@@ -83,10 +83,10 @@ jobs:
   したい場合は `extra_gates` に `cargo audit --deny warnings` を
   追加する。
 - `self-test.yml` が `fixtures/` のクレートに対して回帰テストを実行する
-  （push ごとに検証される）。
+  （main への push と pull_request 時に検証される）。
 - Tauri と `rumdl`（`tikv-jemalloc-sys`）を含むビルドが既定のランナー
   ディスクを超えるため、ジョブ冒頭で Rust ゲートに不要な同梱物
-  （`/usr/share/dotnet`・`/usr/local/lib/android`・`/opt/ghc`）を削除する。
+  （`/usr/share/dotnet`・`/usr/local/lib/android`・`/opt/ghc`・`/opt/hostedtoolcache/CodeQL`）を削除する（Linux ランナー時のみ、ジョブ冒頭で実行）。
 - 呼び出し側でさらに容量が必要なら、`env_vars` に
   `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_PROFILE_TEST_DEBUG=0`・
   `CARGO_INCREMENTAL=0` を渡す。
@@ -127,7 +127,7 @@ jobs:
 - 判定は Betterleaks の終了コードで行う。出力文字列の有無に依存しないため、
   メッセージ変更や非ゼロを返さない版でも検出を取り逃さない。
   ただし非ゼロを返さない版を使う場合は入力バージョンを固定して母体を検証する。
-- バージョンは v1 タグに固定する。v2 は RC のため本番では使わない。
+- バージョンは v1 タグに固定する。v2 は RC のため本番では使わない（固定は運用上の約束であり、ワークフロー側に検証はない）。
 - `self-test.yml` の `secret-gates` ジョブが、提供側リポジトリ自体を
   スキャンして回帰テストする。
 - スキャナは全履歴を読むため、checkout では `fetch-depth: 0` を使う。
@@ -137,9 +137,11 @@ jobs:
 セキュリティ・PII・identity ゲート。PR/push 向けの差分検査（`mode: diff`）と、
 定期監査・手動実行向けの全履歴検査（`mode: full`）の 2 モードを提供する。
 
+なお security-gates には self-test ジョブが無く、回帰検証は利用側のスモーク確認に委ねられます。
+
 - `mode: diff`（既定）:
   1. コミット範囲の author / committer が GitHub noreply メールであるかを検証
-  2. 追加行に対する汎用 PII 正規表現ゲート（ホームパス、`.ts.net` 等）と Secret 固有 PII 正規表現（`HYGIENE_PII_PATTERNS`）の検査（`hygiene-allow:` コメントで明示除外可）
+  2. 追加行に対する汎用 PII 正規表現ゲート（ホームパス、`.ts.net` 等）と Secret 固有 PII 正規表現（`HYGIENE_PII_PATTERNS`）の検査（`hygiene-allow:` を行内に含む行はコメント形式を問わず除外される）
   3. Betterleaks による差分スキャン（`--no-banner --redact --exit-code 1 --log-opts <比較範囲>`。比較範囲は base_sha / PR base / push before から決まります）
   4. 変更画像（`png`, `jpg`, `jpeg`, `webp`, `gif`, `bmp`）の検出と警告、および Linux ランナー上での `tesseract-ocr` による非ブロッキング OCR 補助出力
 - `mode: full`:
@@ -206,6 +208,8 @@ jobs:
 ## ライセンス
 
 `AGPL-3.0-or-later`（[LICENSE](LICENSE) を参照）。
+
+`SPDX-License-Identifier: AGPL-3.0-or-later`（本リポジトリのワークフロー・ドキュメントに適用）。
 
 ## サプライチェーン固定方針
 
