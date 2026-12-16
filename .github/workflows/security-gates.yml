@@ -194,7 +194,7 @@ jobs:
           SPEC: ${{ steps.range.outputs.spec }}
         run: |
           set -euo pipefail
-          IMGS="$(git diff --name-only --diff-filter=ACMR "$SPEC" | grep -Ei '\.(png|jpe?g|webp|gif|bmp)$' || true)"
+          IMGS="$(git log --format='' --name-only --diff-filter=ACMR "$SPEC" | sort -u | grep -Ei '\.(png|jpe?g|webp|gif|bmp)$' || true)"
           if [ -z "$IMGS" ]; then
             echo "変更画像なし"
             echo "has_images=false" >> "$GITHUB_OUTPUT"
@@ -202,9 +202,9 @@ jobs:
           fi
           echo "has_images=true" >> "$GITHUB_OUTPUT"
           {
-            echo "images<<EOF"
+            echo "images<<EOF_CHANGED_IMAGES"
             printf '%s\n' "$IMGS"
-            echo "EOF"
+            echo "EOF_CHANGED_IMAGES"
           } >> "$GITHUB_OUTPUT"
           while IFS= read -r img; do
             [ -f "$img" ] || continue

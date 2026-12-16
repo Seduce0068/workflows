@@ -86,6 +86,7 @@ jobs:
         shell: bash
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
+          WASM_TARGETS: ${{ inputs.wasm_targets }}
           ENV_VARS: ${{ inputs.env_vars }}
           APT_PACKAGES: ${{ inputs.apt_packages }}
           RUNNER_OS: ${{ runner.os }}
@@ -106,6 +107,18 @@ jobs:
           if [[ "$CLIPPY_ARGS" == *";"* || "$CLIPPY_ARGS" == *"|"* || "$CLIPPY_ARGS" == *'$'* || "$CLIPPY_ARGS" == *'`'* ]]; then
             echo "::error::clippy_args にシェル特殊文字が含まれています"
             exit 1
+          fi
+          if [[ -n "$WASM_TARGETS" ]]; then
+            IFS=',' read -r -a raw_targets <<< "$WASM_TARGETS"
+            for target in ${raw_targets[@]+"${raw_targets[@]}"}; do
+              target="${target#"${target%%[![:space:]]*}"}"
+              target="${target%"${target##*[![:space:]]}"}"
+              [ -z "$target" ] && continue
+              if [[ ! "$target" =~ $toolchain_re ]]; then
+                echo "::error::wasm_targets に使用できないターゲット名が含まれています: $target"
+                exit 1
+              fi
+            done
           fi
           while IFS= read -r line; do
             if [[ -n "$line" && ! "$line" =~ $env_line_re ]]; then
@@ -135,9 +148,9 @@ jobs:
           (IFS=' '; printf 'SANITIZED_APT_PACKAGES=%s\n' "${pkgs[*]-}") >> "$GITHUB_ENV"
 
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
-      # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
+      # ディスクを使い切るため、GitHub ホスト Linux ランナーのみ不要な同梱物を先に消す。
       - name: ディスクを空ける
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         shell: bash
         run: |
           set -euo pipefail
@@ -184,7 +197,11 @@ jobs:
           TARGETS: ${{ inputs.wasm_targets }}
         run: |
           set -euo pipefail
-          for target in ${TARGETS//,/ }; do
+          IFS=',' read -r -a targets <<< "$TARGETS"
+          for target in ${targets[@]+"${targets[@]}"}; do
+            target="${target#"${target%%[![:space:]]*}"}"
+            target="${target%"${target##*[![:space:]]}"}"
+            [ -z "$target" ] && continue
             if ! [[ "$target" =~ ^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+$ ]]; then
               echo "::error::wasm_targets に不正なターゲットがあります: $target"
               exit 1
@@ -234,7 +251,10 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         env:
           CLIPPY_ARGS: ${{ inputs.clippy_args }}
-        run: cargo clippy --all-targets $LOCKED_FLAG -- -D warnings $CLIPPY_ARGS
+        run: |
+          set -euo pipefail
+          read -r -a clippy_extra <<< "${CLIPPY_ARGS:-}"
+          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
