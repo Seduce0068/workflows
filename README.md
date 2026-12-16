@@ -85,8 +85,11 @@ jobs:
 - `self-test.yml` が `fixtures/` のクレートに対して回帰テストを実行する
   （push ごとに検証される）。
 - Tauri と `rumdl`（`tikv-jemalloc-sys`）を含むビルドが既定のランナー
-  ディスクを超えるため、ジョブ冒頭で Rust ゲートに不要な同梱物
-  （`/usr/share/dotnet`・`/usr/local/lib/android`・`/opt/ghc`）を削除する。
+  ディスクを超えるため、GitHub ホスト Linux ランナーではジョブ冒頭で
+  不要な同梱物（`/usr/share/dotnet`・`/usr/local/lib/android`・`/opt/ghc`）を削除する。
+- `Swatinem/rust-cache` によるリモートビルドキャッシュは GitHub ホストランナー
+  （`runner.environment == 'github-hosted'`）でのみ実行する。`self-hosted` ランナーでは
+  ローカルディスク上の `target/` をそのまま再利用し、リモートへの圧縮・アップロード滞留を防ぐ。
 - 呼び出し側でさらに容量が必要なら、`env_vars` に
   `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_PROFILE_TEST_DEBUG=0`・
   `CARGO_INCREMENTAL=0` を渡す。
