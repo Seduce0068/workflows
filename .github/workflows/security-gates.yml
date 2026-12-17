@@ -138,7 +138,7 @@ jobs:
           ')"
           [ -z "$ADDED" ] && exit 0
 
-          if hit="$(printf '%s\n' "$ADDED" | grep -En "$GENERIC" | cut -d: -f1-3 | head -n 10)" && [ -n "$hit" ]; then
+          if hit="$(grep -En -m 10 "$GENERIC" <<< "$ADDED" | cut -d: -f1-3)" && [ -n "$hit" ]; then
             echo "::error::汎用 PII パターンを検知しました:"
             echo "$hit"
             exit 1
@@ -149,7 +149,7 @@ jobs:
             trap 'rm -f "$PAT_FILE"' EXIT
             printf '%s\n' "$SECRET_PATTERNS" | grep -Ev '^\s*(#|$)' > "$PAT_FILE" || true
             if [ -s "$PAT_FILE" ]; then
-              if hit="$(printf '%s\n' "$ADDED" | grep -Enf "$PAT_FILE" | cut -d: -f1-3 | head -n 10)" && [ -n "$hit" ]; then
+              if hit="$(grep -En -m 10 -f "$PAT_FILE" <<< "$ADDED" | cut -d: -f1-3)" && [ -n "$hit" ]; then
                 echo "::error::固有 PII パターンを検知しました（一致文字列は非表示）:"
                 echo "$hit"
                 exit 1
@@ -198,17 +198,18 @@ jobs:
           SPEC: ${{ steps.range.outputs.spec }}
         run: |
           set -euo pipefail
-          IMGS="$(git log --format='' --name-only --diff-filter=ACMR "$SPEC" | sort -u | grep -Ei '\.(png|jpe?g|webp|gif|bmp)$' || true)"
+          IMGS="$(git -c core.quotepath=false log --format='' --name-only --diff-filter=ACMR "$SPEC" | sort -u | grep -Ei '\.(png|jpe?g|webp|gif|bmp)$' || true)"
           if [ -z "$IMGS" ]; then
             echo "変更画像なし"
             echo "has_images=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "has_images=true" >> "$GITHUB_OUTPUT"
+          delim="EOF_CHANGED_IMAGES_$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
           {
-            echo "images<<EOF_CHANGED_IMAGES"
+            echo "images<<${delim}"
             printf '%s\n' "$IMGS"
-            echo "EOF_CHANGED_IMAGES"
+            echo "${delim}"
           } >> "$GITHUB_OUTPUT"
           while IFS= read -r img; do
             [ -f "$img" ] || continue
