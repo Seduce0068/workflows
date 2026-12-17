@@ -140,7 +140,7 @@ jobs:
 セキュリティ・PII・identity ゲート。PR/push 向けの差分検査（`mode: diff`）と、
 定期監査・手動実行向けの全履歴検査（`mode: full`）の 2 モードを提供する。
 
-なお security-gates には self-test ジョブが無く、回帰検証は利用側のスモーク確認に委ねられます。また full モードは identity 検査と Betterleaks のみで、PII 正規表現スキャン（diff モードの `HYGIENE_PII_PATTERNS`）は実施しません。
+`self-test.yml` の `security-gates-regression` ジョブで YAML・bash 構文、noreply identity、汎用/固有 PII パターン、`hygiene-allow:`、変更画像検出の回帰検証を実施し、PR 時は `security-gates-diff` ジョブで `mode: diff` を直接実行します。なお full モードは identity 検査と Betterleaks のみで、PII 正規表現スキャン（diff モードの `HYGIENE_PII_PATTERNS`）は実施しません。
 
 - `mode: diff`（既定）:
   1. コミット範囲の author / committer が GitHub noreply メールであるかを検証

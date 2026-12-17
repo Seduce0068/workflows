@@ -1,6 +1,7 @@
-# 再利用可能ワークフロー rust-gates.yml 自体の回帰テスト。
+# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml 自体の回帰テスト。
 # fixtures/hello で固定ゲート・apt・wasm・env_vars・audit を、
-# fixtures/clippy-args で clippy_args を検証する。
+# fixtures/clippy-args で clippy_args を検証し、
+# security-gates-regression / security-gates-diff で security-gates.yml の構文・正規表現・差分ゲートを検証する。
 name: self-test
 
 on:
@@ -44,6 +45,177 @@ jobs:
 
   secret-gates:
     uses: ./.github/workflows/secret-gates.yml
+
+  security-gates-diff:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/security-gates.yml
+    with:
+      mode: diff
+
+  security-gates-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: security-gates.yml の YAML・bash 構文検証
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, subprocess, sys, yaml
+
+          wf_path = pathlib.Path(".github/workflows/security-gates.yml")
+          data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+          assert isinstance(data, dict) and "jobs" in data, "invalid workflow structure"
+          for job_name in ("validate-inputs", "diff-gates", "full-history-audit"):
+              assert job_name in data["jobs"], f"missing job: {job_name}"
+
+          checked = 0
+          for job_name, job in data["jobs"].items():
+              for idx, step in enumerate(job.get("steps", [])):
+                  run_script = step.get("run")
+                  if not run_script:
+                      continue
+                  proc = subprocess.run(
+                      ["bash", "-n"],
+                      input=run_script,
+                      text=True,
+                      capture_output=True,
+                  )
+                  if proc.returncode != 0:
+                      print(
+                          f"bash -n failed in {job_name} step #{idx} ({step.get('name')}):\n{proc.stderr}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  checked += 1
+          print(f"Verified YAML and bash -n on {checked} run steps in security-gates.yml")
+          PY
+
+      - name: security-gates.yml の PII・noreply・画像検出回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          # security-gates.yml から実際の正規表現定数を抽出し、回帰テストを実行する
+          eval "$(python3 - <<'PY'
+          import pathlib, re, shlex, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/security-gates.yml").read_text(encoding="utf-8"))
+          diff_steps = data["jobs"]["diff-gates"]["steps"]
+
+          email_re = None
+          generic_re = None
+          ver_re = None
+          img_re = None
+
+          for step in diff_steps:
+              env = step.get("env") or {}
+              run = step.get("run") or ""
+              if "ALLOWED_EMAIL_REGEX" in env:
+                  email_re = env["ALLOWED_EMAIL_REGEX"]
+              m = re.search(r"GENERIC='([^']+)'", run)
+              if m:
+                  generic_re = m.group(1)
+              m = re.search(r'\[\[ "\$VERSION" =~ (\^.+?) \]\]', run)
+              if m:
+                  ver_re = m.group(1)
+              m = re.search(r"grep -Ei '([^']+)'", run)
+              if m:
+                  img_re = m.group(1)
+
+          assert email_re and generic_re and ver_re and img_re, (email_re, generic_re, ver_re, img_re)
+          print(f"ALLOWED_EMAIL_REGEX={shlex.quote(email_re)}")
+          print(f"GENERIC_PII_REGEX={shlex.quote(generic_re)}")
+          print(f"BETTERLEAKS_VER_REGEX={shlex.quote(ver_re)}")
+          print(f"IMAGE_EXT_REGEX={shlex.quote(img_re)}")
+          PY
+          )"
+
+          # 1. noreply identity 検証（author / committer 両方）
+          check_ident() {
+            local ae="$1" ce="$2"
+            [[ "$ae" =~ $ALLOWED_EMAIL_REGEX ]] && [[ "$ce" =~ $ALLOWED_EMAIL_REGEX ]]
+          }
+          check_ident "32996406+Seduce0068@users.noreply.github.com" "noreply@github.com"
+          check_ident "1+bot@users.noreply.github.com" "1+bot@users.noreply.github.com"
+          ! check_ident "dev@example.com" "noreply@github.com"
+          ! check_ident "32996406+Seduce0068@users.noreply.github.com" "dev@example.com"
+          ! check_ident "dsh-agent@users.noreply.github.com" "noreply@github.com"
+          echo "PASS: noreply identity regression"
+
+          # 2. betterleaks_version 形式検証
+          [[ "v1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
+          [[ "v1.2.3-rc1" =~ $BETTERLEAKS_VER_REGEX ]]
+          ! [[ "main" =~ $BETTERLEAKS_VER_REGEX ]]
+          ! [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
+          ! [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]
+          echo "PASS: betterleaks_version format regression"
+
+          # 3. 一時 git リポジトリで差分 PII（汎用・固有・hygiene-allow・削除行）と変更画像検出を検証
+          tmp_root="$(mktemp -d)"
+          trap 'rm -rf "$tmp_root"' EXIT
+          repo="$tmp_root/repo"
+          git init --quiet "$repo"
+          git -C "$repo" config user.name "Seduce0068"
+          git -C "$repo" config user.email "32996406+Seduce0068@users.noreply.github.com"
+
+          # ベースコミット（削除行テスト用のプレースホルダ行を配置）
+          p_home="/ho""me/alice/old-path"
+          p_users="/Use""rs/bob/project"
+          p_ts="myhost"".ts.net"
+          printf '%s\n' "clean line" "$p_home" > "$repo/notes.txt"
+          git -C "$repo" add notes.txt
+          git -C "$repo" commit --quiet -m "init"
+          base_sha="$(git -C "$repo" rev-parse HEAD)"
+
+          # 3a. 削除のみ + hygiene-allow 付き追加行 + 非画像ファイルは通過する
+          printf '%s\n' "clean line" "${p_home} # hygiene-allow: doc example" > "$repo/notes.txt"
+          printf '%s\n' "fn main() {}" > "$repo/app.rs"
+          git -C "$repo" add notes.txt app.rs
+          git -C "$repo" commit --quiet -m "allow clean and hygiene-allow"
+          head_clean="$(git -C "$repo" rev-parse HEAD)"
+
+          extract_added() {
+            git -C "$repo" log -p --unified=0 "$1" | awk '
+              /^commit / { c=$2; next }
+              /^\+\+\+ b\// { f=substr($0,7); next }
+              /^\+[^+]/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
+            '
+          }
+
+          added_clean="$(extract_added "${base_sha}..${head_clean}")"
+          ! grep -Eq "$GENERIC_PII_REGEX" <<< "$added_clean"
+          imgs_clean="$(git -C "$repo" log --format='' --name-only --diff-filter=ACMR "${base_sha}..${head_clean}" | sort -u | grep -Ei "$IMAGE_EXT_REGEX" || true)"
+          test -z "$imgs_clean"
+          echo "PASS: clean diff, deletion-only, hygiene-allow, and non-image artifacts"
+
+          # 3b. 汎用 PII パターン（/home, /Users, .ts.net）と画像アーティファクトを検知する
+          printf '%s\n' "$p_home" "$p_users" "$p_ts" "CUSTOM_SECRET_TOKEN_XYZ" > "$repo/leak.txt"
+          printf 'fake-png' > "$repo/screenshot.PNG"
+          printf 'fake-webp' > "$repo/diagram.webp"
+          git -C "$repo" add leak.txt screenshot.PNG diagram.webp
+          git -C "$repo" commit --quiet -m "add pii and images"
+          head_leak="$(git -C "$repo" rev-parse HEAD)"
+
+          added_leak="$(extract_added "${head_clean}..${head_leak}")"
+          test "$(grep -Ec "$GENERIC_PII_REGEX" <<< "$added_leak")" -eq 3
+
+          # 3c. Secret 固有 PII パターン（# コメント行・空行を除外してマッチ）
+          pat_file="$tmp_root/pii-patterns.txt"
+          printf '# comment line\n\nCUSTOM_SECRET_TOKEN_[A-Z]+\n' | grep -Ev '^\s*(#|$)' > "$pat_file"
+          grep -Eqf "$pat_file" <<< "$added_leak"
+
+          # 3d. 変更画像検出（大文字拡張子含む）
+          imgs_leak="$(git -C "$repo" log --format='' --name-only --diff-filter=ACMR "${head_clean}..${head_leak}" | sort -u | grep -Ei "$IMAGE_EXT_REGEX" || true)"
+          grep -qx 'screenshot.PNG' <<< "$imgs_leak"
+          grep -qx 'diagram.webp' <<< "$imgs_leak"
+          echo "PASS: generic PII, secret PII patterns, and image artifact detection regression"
 
   gates-windows:
     uses: ./.github/workflows/rust-gates.yml
