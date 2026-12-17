@@ -90,15 +90,25 @@ jobs:
           CUR_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          sha_re='^[0-9a-fA-F]{7,40}$'
           HEAD="${INPUT_HEAD:-$CUR_SHA}"
-          if [ -n "$INPUT_BASE" ] && git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null; then
-            echo "spec=${INPUT_BASE}..${HEAD}" >> "$GITHUB_OUTPUT"
-          elif [ -n "$INPUT_BASE" ]; then
-            echo "::error::指定された base_sha が解決できません: ${INPUT_BASE}" >&2
+          if [[ ! "$HEAD" =~ $sha_re ]] || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
+            echo "::error::指定された head_sha が不正または解決できません: ${HEAD}" >&2
             exit 1
+          fi
+          if [ -n "$INPUT_BASE" ]; then
+            if [[ ! "$INPUT_BASE" =~ $sha_re ]] || ! git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null; then
+              echo "::error::指定された base_sha が不正または解決できません: ${INPUT_BASE}" >&2
+              exit 1
+            fi
+            echo "spec=${INPUT_BASE}..${HEAD}" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            if [[ ! "$PR_BASE" =~ $sha_re ]] || [[ ! "$PR_HEAD" =~ $sha_re ]]; then
+              echo "::error::PR の base/head SHA 形式が不正です" >&2
+              exit 1
+            fi
             echo "spec=${PR_BASE}..${PR_HEAD}" >> "$GITHUB_OUTPUT"
-          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && [[ "$PUSH_BEFORE" =~ $sha_re ]] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             echo "spec=${PUSH_BEFORE}..${HEAD}" >> "$GITHUB_OUTPUT"
           else
             echo "::error::比較範囲を特定できません（base_sha / PR base / push before のいずれも解決できません）" >&2
@@ -112,7 +122,7 @@ jobs:
           SPEC: ${{ steps.range.outputs.spec }}
         run: |
           set -euo pipefail
-          bad="$(git log --format='%H %ae %ce' "$SPEC" | while read -r sha ae ce; do
+          bad="$(git log --format='%H%x09%ae%x09%ce' "$SPEC" | while IFS=$'\t' read -r sha ae ce; do
             if [[ ! "$ae" =~ $ALLOWED_EMAIL_REGEX ]] || [[ ! "$ce" =~ $ALLOWED_EMAIL_REGEX ]]; then
               echo "$sha"
             fi
@@ -138,20 +148,30 @@ jobs:
           ')"
           [ -z "$ADDED" ] && exit 0
 
-          if hit="$(grep -En -m 10 "$GENERIC" <<< "$ADDED" | cut -d: -f1-3)" && [ -n "$hit" ]; then
+          rc=0
+          hit="$(grep -En -m 10 "$GENERIC" <<< "$ADDED")" || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::汎用 PII パターンの検査で正規表現エラーが発生しました (exit=${rc})"
+            exit "$rc"
+          elif [ "$rc" -eq 0 ] && [ -n "$hit" ]; then
             echo "::error::汎用 PII パターンを検知しました:"
-            echo "$hit"
+            printf '%s\n' "$hit" | cut -d: -f1-3
             exit 1
           fi
 
           if [ -n "$SECRET_PATTERNS" ]; then
             PAT_FILE="$(mktemp)"
             trap 'rm -f "$PAT_FILE"' EXIT
-            printf '%s\n' "$SECRET_PATTERNS" | grep -Ev '^\s*(#|$)' > "$PAT_FILE" || true
+            printf '%s\n' "$SECRET_PATTERNS" | grep -Ev '^[[:space:]]*(#|$)' > "$PAT_FILE" || true
             if [ -s "$PAT_FILE" ]; then
-              if hit="$(grep -En -m 10 -f "$PAT_FILE" <<< "$ADDED" | cut -d: -f1-3)" && [ -n "$hit" ]; then
+              rc=0
+              hit="$(grep -En -m 10 -f "$PAT_FILE" <<< "$ADDED")" || rc=$?
+              if [ "$rc" -gt 1 ]; then
+                echo "::error::固有 PII パターンの検査で正規表現エラーが発生しました (exit=${rc})"
+                exit "$rc"
+              elif [ "$rc" -eq 0 ] && [ -n "$hit" ]; then
                 echo "::error::固有 PII パターンを検知しました（一致文字列は非表示）:"
-                echo "$hit"
+                printf '%s\n' "$hit" | cut -d: -f1-3
                 exit 1
               fi
             fi
@@ -168,6 +188,7 @@ jobs:
         env:
           VERSION: ${{ inputs.betterleaks_version }}
         run: |
+          set -euo pipefail
           if ! [[ "$VERSION" =~ ^v[0-9]+(\.[0-9]+){1,2}([.-][A-Za-z0-9.-]+)?$ ]]; then
             echo "::error::betterleaks_version の形式が不正です: $VERSION"
             exit 1
@@ -221,7 +242,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr >/dev/null
 
       - name: 変更画像の OCR 補助（非ブロッキング）
         if: runner.os == 'Linux' && steps.changed-images.outputs.has_images == 'true'
@@ -237,9 +258,9 @@ jobs:
           while IFS= read -r img; do
             [ -f "$img" ] || continue
             echo "#### ${img}" >> "$GITHUB_STEP_SUMMARY"
-            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~~text' >> "$GITHUB_STEP_SUMMARY"
             tesseract "$img" stdout --psm 6 2>/dev/null | head -n 40 >> "$GITHUB_STEP_SUMMARY" || true
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~~' >> "$GITHUB_STEP_SUMMARY"
           done <<< "$IMGS"
 
   full-history-audit:
@@ -261,14 +282,14 @@ jobs:
           ALLOWED_EMAIL_REGEX: '^[0-9]+\+[^@]+@users\.noreply\.github\.com$|^noreply@github\.com$'
         run: |
           set -euo pipefail
-          bad="$(git log --all --format='%H %ae %ce' | while read -r sha ae ce; do
+          bad="$(git log --all --format='%H%x09%ae%x09%ce' | while IFS=$'\t' read -r sha ae ce; do
             if [[ ! "$ae" =~ $ALLOWED_EMAIL_REGEX ]] || [[ ! "$ce" =~ $ALLOWED_EMAIL_REGEX ]]; then
               echo "$sha"
             fi
           done)"
           if [ -n "$bad" ]; then
             echo "::error::履歴内に許可外メールを検知しました:"
-            echo "$bad" | head -n 20
+            printf '%s\n' "$bad" | head -n 20 || true
             exit 1
           fi
 
@@ -283,6 +304,7 @@ jobs:
         env:
           VERSION: ${{ inputs.betterleaks_version }}
         run: |
+          set -euo pipefail
           if ! [[ "$VERSION" =~ ^v[0-9]+(\.[0-9]+){1,2}([.-][A-Za-z0-9.-]+)?$ ]]; then
             echo "::error::betterleaks_version の形式が不正です: $VERSION"
             exit 1

@@ -1,7 +1,7 @@
 # 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml 自体の回帰テスト。
 # fixtures/hello で固定ゲート・apt・wasm・env_vars・audit を、
 # fixtures/clippy-args で clippy_args を検証し、
-# security-gates-regression / security-gates-diff で security-gates.yml の構文・正規表現・差分ゲートを検証する。
+# security-gates-regression / security-gates-diff で全ワークフローの構文・正規表現・差分ゲートを検証する。
 name: self-test
 
 on:
@@ -63,42 +63,47 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: security-gates.yml の YAML・bash 構文検証
+      - name: 全ワークフローの YAML・bash 構文検証
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import pathlib, subprocess, sys, yaml
 
-          wf_path = pathlib.Path(".github/workflows/security-gates.yml")
-          data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
-          assert isinstance(data, dict) and "jobs" in data, "invalid workflow structure"
-          for job_name in ("validate-inputs", "diff-gates", "full-history-audit"):
-              assert job_name in data["jobs"], f"missing job: {job_name}"
+          wf_dir = pathlib.Path(".github/workflows")
+          wf_files = sorted(wf_dir.glob("*.yml"))
+          assert wf_files, "no workflow files found"
 
-          checked = 0
-          for job_name, job in data["jobs"].items():
-              for idx, step in enumerate(job.get("steps", [])):
-                  run_script = step.get("run")
-                  if not run_script:
-                      continue
-                  proc = subprocess.run(
-                      ["bash", "-n"],
-                      input=run_script,
-                      text=True,
-                      capture_output=True,
-                  )
-                  if proc.returncode != 0:
-                      print(
-                          f"bash -n failed in {job_name} step #{idx} ({step.get('name')}):\n{proc.stderr}",
-                          file=sys.stderr,
+          total_checked = 0
+          for wf_path in wf_files:
+              data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and "jobs" in data, f"invalid workflow structure: {wf_path}"
+              if wf_path.name == "security-gates.yml":
+                  for job_name in ("validate-inputs", "diff-gates", "full-history-audit"):
+                      assert job_name in data["jobs"], f"missing job: {job_name}"
+
+              for job_name, job in data["jobs"].items():
+                  for idx, step in enumerate(job.get("steps", [])):
+                      run_script = step.get("run")
+                      if not run_script:
+                          continue
+                      proc = subprocess.run(
+                          ["bash", "-n"],
+                          input=run_script,
+                          text=True,
+                          capture_output=True,
                       )
-                      sys.exit(1)
-                  checked += 1
-          print(f"Verified YAML and bash -n on {checked} run steps in security-gates.yml")
+                      if proc.returncode != 0:
+                          print(
+                              f"bash -n failed in {wf_path.name}:{job_name} step #{idx} ({step.get('name')}):\n{proc.stderr}",
+                              file=sys.stderr,
+                          )
+                          sys.exit(1)
+                      total_checked += 1
+          print(f"Verified YAML and bash -n on {total_checked} run steps across {len(wf_files)} workflows")
           PY
 
-      - name: security-gates.yml の PII・noreply・画像検出回帰テスト
+      - name: security-gates.yml の PII・noreply・SHA・画像検出回帰テスト
         shell: bash
         run: |
           set -euo pipefail
@@ -113,6 +118,7 @@ jobs:
           generic_re = None
           ver_re = None
           img_re = None
+          sha_re = None
 
           for step in diff_steps:
               env = step.get("env") or {}
@@ -128,12 +134,16 @@ jobs:
               m = re.search(r"grep -Ei '([^']+)'", run)
               if m:
                   img_re = m.group(1)
+              m = re.search(r"sha_re='([^']+)'", run)
+              if m:
+                  sha_re = m.group(1)
 
-          assert email_re and generic_re and ver_re and img_re, (email_re, generic_re, ver_re, img_re)
+          assert email_re and generic_re and ver_re and img_re and sha_re, (email_re, generic_re, ver_re, img_re, sha_re)
           print(f"ALLOWED_EMAIL_REGEX={shlex.quote(email_re)}")
           print(f"GENERIC_PII_REGEX={shlex.quote(generic_re)}")
           print(f"BETTERLEAKS_VER_REGEX={shlex.quote(ver_re)}")
           print(f"IMAGE_EXT_REGEX={shlex.quote(img_re)}")
+          print(f"SHA_REGEX={shlex.quote(sha_re)}")
           PY
           )"
 
@@ -156,6 +166,14 @@ jobs:
           ! [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
           ! [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]
           echo "PASS: betterleaks_version format regression"
+
+          # 2b. SHA 形式検証（git オプションインジェクション防止）
+          [[ "0123456789abcdef0123456789abcdef01234567" =~ $SHA_REGEX ]]
+          [[ "deadbee" =~ $SHA_REGEX ]]
+          ! [[ "--all" =~ $SHA_REGEX ]]
+          ! [[ "-n1" =~ $SHA_REGEX ]]
+          ! [[ "HEAD~1" =~ $SHA_REGEX ]]
+          echo "PASS: sha format regression"
 
           # 3. 一時 git リポジトリで差分 PII（汎用・固有・hygiene-allow・削除行）と変更画像検出を検証
           tmp_root="$(mktemp -d)"
@@ -206,16 +224,22 @@ jobs:
           added_leak="$(extract_added "${head_clean}..${head_leak}")"
           test "$(grep -Ec "$GENERIC_PII_REGEX" <<< "$added_leak")" -eq 3
 
-          # 3c. Secret 固有 PII パターン（# コメント行・空行を除外してマッチ）
+          # 3c. Secret 固有 PII パターン（# コメント行・空行を除外してマッチ + 不正正規表現は exit > 1 で fail-closed）
           pat_file="$tmp_root/pii-patterns.txt"
-          printf '# comment line\n\nCUSTOM_SECRET_TOKEN_[A-Z]+\n' | grep -Ev '^\s*(#|$)' > "$pat_file"
+          printf '# comment line\n\nCUSTOM_SECRET_TOKEN_[A-Z]+\n' | grep -Ev '^[[:space:]]*(#|$)' > "$pat_file"
           grep -Eqf "$pat_file" <<< "$added_leak"
+
+          bad_pat="$tmp_root/bad-pattern.txt"
+          printf '[unclosed\n' > "$bad_pat"
+          rc=0
+          grep -En -m 10 -f "$bad_pat" <<< "$added_leak" >/dev/null 2>&1 || rc=$?
+          test "$rc" -gt 1
 
           # 3d. 変更画像検出（大文字拡張子含む）
           imgs_leak="$(git -C "$repo" log --format='' --name-only --diff-filter=ACMR "${head_clean}..${head_leak}" | sort -u | grep -Ei "$IMAGE_EXT_REGEX" || true)"
           grep -qx 'screenshot.PNG' <<< "$imgs_leak"
           grep -qx 'diagram.webp' <<< "$imgs_leak"
-          echo "PASS: generic PII, secret PII patterns, and image artifact detection regression"
+          echo "PASS: generic PII, secret PII patterns (including fail-closed invalid regex), and image artifact detection regression"
 
   gates-windows:
     uses: ./.github/workflows/rust-gates.yml
