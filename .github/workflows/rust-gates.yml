@@ -197,8 +197,9 @@ jobs:
           fi
           # self-hosted ランナーに指定ツールチェーンと rustfmt / clippy が導入済みなら
           # static.rust-lang.org への通信を避けてそのまま利用する。
+          tc_escaped="${RUST_TOOLCHAIN//./\\.}"
           if [ "$RUNNER_ENV" = "self-hosted" ] \
-            && rustup toolchain list | grep -qE "^${RUST_TOOLCHAIN}(-|[[:space:]]|$)" \
+            && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
             && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^rustfmt' \
             && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^clippy'; then
             echo "self-hosted: using preinstalled toolchain ${RUST_TOOLCHAIN}"
@@ -311,5 +312,7 @@ jobs:
           EXTRA_GATES: ${{ inputs.extra_gates }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$EXTRA_GATES" > "$RUNNER_TEMP/extra-gates.sh"
-          bash -euo pipefail "$RUNNER_TEMP/extra-gates.sh"
+          extra_script="$(mktemp "${RUNNER_TEMP}/extra-gates.XXXXXX.sh")"
+          trap 'rm -f "$extra_script"' EXIT
+          printf '%s\n' "$EXTRA_GATES" > "$extra_script"
+          bash -euo pipefail "$extra_script"
