@@ -289,7 +289,7 @@ jobs:
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-audit@0.23.0
 

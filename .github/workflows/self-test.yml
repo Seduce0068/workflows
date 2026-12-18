@@ -68,13 +68,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import pathlib, subprocess, sys, yaml
+          import pathlib, re, subprocess, sys, yaml
 
           wf_dir = pathlib.Path(".github/workflows")
           wf_files = sorted(wf_dir.glob("*.yml"))
           assert wf_files, "no workflow files found"
+          sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
           total_checked = 0
+          pinned_checked = 0
           for wf_path in wf_files:
               data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
               assert isinstance(data, dict) and "jobs" in data, f"invalid workflow structure: {wf_path}"
@@ -83,7 +85,15 @@ jobs:
                       assert job_name in data["jobs"], f"missing job: {job_name}"
 
               for job_name, job in data["jobs"].items():
+                  job_uses = job.get("uses")
+                  if isinstance(job_uses, str) and not job_uses.startswith("./"):
+                      assert sha_pin_re.match(job_uses), f"unpinned job uses in {wf_path.name}:{job_name}: {job_uses}"
+                      pinned_checked += 1
                   for idx, step in enumerate(job.get("steps", [])):
+                      step_uses = step.get("uses")
+                      if isinstance(step_uses, str) and not step_uses.startswith("./"):
+                          assert sha_pin_re.match(step_uses), f"unpinned step uses in {wf_path.name}:{job_name}#{idx}: {step_uses}"
+                          pinned_checked += 1
                       run_script = step.get("run")
                       if not run_script:
                           continue
@@ -100,7 +110,7 @@ jobs:
                           )
                           sys.exit(1)
                       total_checked += 1
-          print(f"Verified YAML and bash -n on {total_checked} run steps across {len(wf_files)} workflows")
+          print(f"Verified YAML, {pinned_checked} 40-char SHA pins, and bash -n on {total_checked} run steps across {len(wf_files)} workflows")
           PY
 
       - name: security-gates.yml の PII・noreply・SHA・画像検出回帰テスト
@@ -203,7 +213,8 @@ jobs:
             git -C "$repo" log -p --unified=0 "$1" | awk '
               /^commit / { c=$2; next }
               /^\+\+\+ b\// { f=substr($0,7); next }
-              /^\+[^+]/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
+              /^\+\+\+ / { next }
+              /^\+/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
             '
           }
 
@@ -214,7 +225,7 @@ jobs:
           echo "PASS: clean diff, deletion-only, hygiene-allow, and non-image artifacts"
 
           # 3b. 汎用 PII パターン（/home, /Users, .ts.net）と画像アーティファクトを検知する
-          printf '%s\n' "$p_home" "$p_users" "$p_ts" "CUSTOM_SECRET_TOKEN_XYZ" > "$repo/leak.txt"
+          printf '%s\n' "$p_home" "$p_users" "$p_ts" "+${p_home}" "CUSTOM_SECRET_TOKEN_XYZ" > "$repo/leak.txt"
           printf 'fake-png' > "$repo/screenshot.PNG"
           printf 'fake-webp' > "$repo/diagram.webp"
           git -C "$repo" add leak.txt screenshot.PNG diagram.webp
@@ -222,7 +233,7 @@ jobs:
           head_leak="$(git -C "$repo" rev-parse HEAD)"
 
           added_leak="$(extract_added "${head_clean}..${head_leak}")"
-          test "$(grep -Ec "$GENERIC_PII_REGEX" <<< "$added_leak")" -eq 3
+          test "$(grep -Ec "$GENERIC_PII_REGEX" <<< "$added_leak")" -eq 4
 
           # 3c. Secret 固有 PII パターン（# コメント行・空行を除外してマッチ + 不正正規表現は exit > 1 で fail-closed）
           pat_file="$tmp_root/pii-patterns.txt"
