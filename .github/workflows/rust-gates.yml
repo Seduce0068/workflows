@@ -312,7 +312,7 @@ jobs:
           EXTRA_GATES: ${{ inputs.extra_gates }}
         run: |
           set -euo pipefail
-          extra_script="$(mktemp "${RUNNER_TEMP}/extra-gates.XXXXXX.sh")"
+          extra_script="$(mktemp "${RUNNER_TEMP}/extra-gates.XXXXXX")"
           trap 'rm -f "$extra_script"' EXIT
           printf '%s\n' "$EXTRA_GATES" > "$extra_script"
           bash -euo pipefail "$extra_script"
