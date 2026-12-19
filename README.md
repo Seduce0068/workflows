@@ -200,6 +200,43 @@ jobs:
 - `inputs.mode` が `diff` / `full` 以外の値のときは `validate-inputs` ジョブがエラー終了する（fail-closed）。
 - 変更画像の OCR 補助は `tesseract-ocr` 導入を含めて `runner.os == 'Linux'` のときのみ実行され、非ブロッキング（警告と `$GITHUB_STEP_SUMMARY` への出力のみ）。
 
+## pr-harness-guard.yml
+
+クロスハーネスレビューにおける PR 本文の `Author-Harness:` 申告を厳格検証するゲート。
+書き出し時の表記揺れ（別名・バッククォート・箇条書き・括弧追記・複数重複競合）を CI で防止する。
+
+許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
+モデル名や実行環境は混ぜず、`Author-Model:` や `Author-Env:` など別行へ分離する。
+
+呼び出し例:
+
+```yaml
+name: pr-harness-guard
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-harness-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-author-harness:
+    uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@v1
+```
+
+### 入力
+
+| 名前 | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `allow_bot` | boolean | `true` | 自動生成 PR 用の `bot` トークンを許可する |
+| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `timeout_minutes` | number | `5` | ジョブのタイムアウト（分） |
+
 ## 公開リポジトリの注意
 
 - このリポジトリは public。シークレット、個人情報、内部 URL を置かない。

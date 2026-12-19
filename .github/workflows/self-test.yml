@@ -252,6 +252,44 @@ jobs:
           grep -qx 'diagram.webp' <<< "$imgs_leak"
           echo "PASS: generic PII, secret PII patterns (including fail-closed invalid regex), and image artifact detection regression"
 
+
+      - name: pr-harness-guard.yml の表記揺れ・競合・allow_bot 回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, sys, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/pr-harness-guard.yml").read_text(encoding="utf-8"))
+          run_script = data["jobs"]["check-author-harness"]["steps"][0]["run"]
+
+          def run_case(body, allow_bot="true"):
+              env = os.environ.copy()
+              env["PR_BODY"] = body
+              env["ALLOW_BOT"] = allow_bot
+              return subprocess.run(["bash", "-c", run_script], env=env, capture_output=True, text=True)
+
+          for tok in ("dsh", "agy", "opencode", "gemini", "human", "claude", "bot"):
+              r = run_case(f"Summary\n\nAuthor-Harness: {tok}\n")
+              assert r.returncode == 0, f"expected pass for {tok}: {r.stdout} {r.stderr}"
+
+          assert run_case("Author-Harness: bot", allow_bot="false").returncode != 0
+          for bad in (
+              "no header here",
+              "Author-Harness: gemini-task",
+              "Author-Harness: antigravity",
+              "Author-Harness: `gemini`",
+              "- Author-Harness: gemini",
+              "**Author-Harness:** gemini",
+              "Author-Harness: gemini (VM)",
+              "Author-Harness: gemini\nAuthor-Harness: dsh",
+          ):
+              r = run_case(bad)
+              assert r.returncode != 0, f"expected fail for {bad!r}: {r.stdout} {r.stderr}"
+
+          print("PASS: pr-harness-guard regression")
+          PY
+
   gates-windows:
     uses: ./.github/workflows/rust-gates.yml
     with:
