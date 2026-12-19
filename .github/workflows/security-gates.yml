@@ -144,7 +144,8 @@ jobs:
           ADDED="$(git log -p --unified=0 "$SPEC" | awk '
             /^commit / { c=$2; next }
             /^\+\+\+ b\// { f=substr($0,7); next }
-            /^\+[^+]/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
+            /^\+\+\+ / { next }
+            /^\+/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
           ')"
           [ -z "$ADDED" ] && exit 0
 
@@ -160,7 +161,7 @@ jobs:
           fi
 
           if [ -n "$SECRET_PATTERNS" ]; then
-            PAT_FILE="$(mktemp)"
+            PAT_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/pii-patterns.XXXXXX")"
             trap 'rm -f "$PAT_FILE"' EXIT
             printf '%s\n' "$SECRET_PATTERNS" | grep -Ev '^[[:space:]]*(#|$)' > "$PAT_FILE" || true
             if [ -s "$PAT_FILE" ]; then
@@ -178,7 +179,7 @@ jobs:
           fi
 
       - name: Go ツールチェーン
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ inputs.go_version }}
           cache: false
@@ -294,7 +295,7 @@ jobs:
           fi
 
       - name: Go ツールチェーン
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ inputs.go_version }}
           cache: false
