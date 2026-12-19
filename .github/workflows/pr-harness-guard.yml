@@ -1,0 +1,87 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（Author-Harness 表記検証ゲート）。
+#
+# クロスハーネスレビューにおける PR 作成元ハーネス申告（Author-Harness）を厳格検証する。
+# 呼び出し側からは次のように参照する:
+#   uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@v1
+# 入力の一覧は README.md を参照。
+name: PR harness guard
+
+on:
+  workflow_call:
+    inputs:
+      allow_bot:
+        description: "自動生成 PR 用の 'bot' トークンを許可するか"
+        required: false
+        type: boolean
+        default: true
+      runner:
+        description: "実行するランナー"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 5
+
+jobs:
+  check-author-harness:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    steps:
+      - name: Verify Author-Harness metadata in PR body
+        shell: bash
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          ALLOW_BOT: ${{ inputs.allow_bot }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, re, sys
+
+          body = os.environ.get("PR_BODY", "")
+          allow_bot = os.environ.get("ALLOW_BOT", "true").lower() == "true"
+
+          allowed = ["dsh", "agy", "opencode", "gemini", "human", "claude"]
+          if allow_bot:
+              allowed.append("bot")
+          allowed_set = set(allowed)
+          allowed_str = "|".join(allowed)
+
+          # Any line attempting to declare Author-Harness (even with bullets/markdown)
+          raw_lines = [
+              line.strip()
+              for line in body.splitlines()
+              if re.match(r"(?i)^(?:[-*]\s+)?(?:\*\*)?Author-Harness(?:\*\*)?\s*:", line.strip())
+          ]
+          if not raw_lines:
+              print(
+                  f"::error::PR body must include a standalone line 'Author-Harness: <{allowed_str}>' "
+                  "(no backticks, bullets, bold, or parenthetical suffixes; put model/env in Author-Model / Author-Env)."
+              )
+              sys.exit(1)
+
+          strict_re = re.compile(r"(?i)^Author-Harness:\s*([a-z0-9_-]+)\s*$")
+          parsed = []
+          for line in raw_lines:
+              m = strict_re.match(line)
+              if not m or m.group(1).lower() not in allowed_set:
+                  print(
+                      f"::error::Invalid Author-Harness declaration: '{line}'. "
+                      f"Use exact canonical token 'Author-Harness: <{allowed_str}>' "
+                      "(no aliases like gemini-task/antigravity, no backticks/bullets/parentheticals)."
+                  )
+                  sys.exit(1)
+              parsed.append(m.group(1).lower())
+
+          unique = set(parsed)
+          if len(unique) > 1:
+              print(f"::error::Conflicting Author-Harness declarations found: {sorted(unique)}")
+              sys.exit(1)
+
+          print(f"Verified Author-Harness: {parsed[0]}")
+          PY
