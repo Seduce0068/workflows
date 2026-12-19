@@ -10,7 +10,7 @@ Rust リポジトリ向けの標準検証ゲート。ローカルの標準検証
 1. `cargo fmt --all -- --check`
 2. `cargo check --all-targets`（既定で `--locked`）
 3. `cargo test --all-targets`（既定で `--locked`）
-4. `cargo clippy --all-targets -- -D warnings`（既定で `--locked`、`clippy_args` を追記）
+4. `cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks`（既定で `--locked`、`clippy_args` を追記）
 5. `cargo audit`（任意。`audit: true` のとき）
 6. `extra_gates`（呼び出し側が指定する追加ゲート）
 

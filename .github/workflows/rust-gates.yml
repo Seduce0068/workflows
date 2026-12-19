@@ -285,7 +285,7 @@ jobs:
           set -euo pipefail
           clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
           read -r -a clippy_extra <<< "$clippy_flat"
-          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings ${clippy_extra[@]+"${clippy_extra[@]}"}
+          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings -D clippy::undocumented_unsafe_blocks ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
