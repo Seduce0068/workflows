@@ -61,6 +61,8 @@ jobs:
 | `audit` | boolean | `false` | `cargo audit` による依存関係監査を実行する |
 | `runner` | string | `ubuntu-24.04` | 実行するランナー |
 | `timeout_minutes` | number | `60` | ジョブのタイムアウト（分） |
+| `warn_rs_bytes` | number | `50000` | 1ファイルあたりの `.rs` バイト数警告しきい値（`0` で無効） |
+| `max_rs_bytes` | number | `0` | 1ファイルあたりの `.rs` バイト数上限（超過で失敗。`0` で無効、推奨 `65536`） |
 
 `clippy_args` は `-- -D warnings` の後ろに追記される
 （例: `-A clippy::module-inception`）。

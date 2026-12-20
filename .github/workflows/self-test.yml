@@ -25,6 +25,8 @@ jobs:
       apt_packages: file
       wasm_targets: wasm32-unknown-unknown
       working_directory: fixtures/hello
+      warn_rs_bytes: 50000
+      max_rs_bytes: 65536
       env_vars: |
         SELFTEST_ENV=ok
       extra_gates: |
@@ -288,6 +290,52 @@ jobs:
               assert r.returncode != 0, f"expected fail for {bad!r}: {r.stdout} {r.stderr}"
 
           print("PASS: pr-harness-guard regression")
+          PY
+
+      - name: rust-gates.yml の .rs ファイルサイズ検査回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/rust-gates.yml").read_text(encoding="utf-8"))
+          steps = data["jobs"]["gates"]["steps"]
+          size_step = next(s for s in steps if s.get("name") == "ファイルサイズ検査（.rs 上限）")
+          run_script = size_step["run"]
+
+          with tempfile.TemporaryDirectory() as td:
+              repo = pathlib.Path(td)
+              subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+              (repo / "small.rs").write_bytes(b"a" * 100)
+              (repo / "warn.rs").write_bytes(b"b" * 200)
+              (repo / "gen.pb.rs").write_bytes(b"c" * 500)
+              subprocess.run(["git", "add", "small.rs", "warn.rs", "gen.pb.rs"], cwd=repo, check=True)
+
+              def run_case(warn_b, max_b):
+                  env = os.environ.copy()
+                  env["WARN_RS_BYTES"] = str(warn_b)
+                  env["MAX_RS_BYTES"] = str(max_b)
+                  return subprocess.run(["bash", "-c", run_script], cwd=repo, env=env, capture_output=True, text=True)
+
+              # 1. warn only (warn=150, max=300): passes with ::warning on warn.rs, ignores gen.pb.rs
+              r1 = run_case(150, 300)
+              assert r1.returncode == 0, r1.stdout + r1.stderr
+              assert "::warning file=warn.rs::" in r1.stdout, r1.stdout
+              assert "::error" not in r1.stdout, r1.stdout
+              assert "gen.pb.rs" not in r1.stdout, r1.stdout
+
+              # 2. hard-fail (warn=100, max=150): fails with ::error on warn.rs
+              r2 = run_case(100, 150)
+              assert r2.returncode != 0, r2.stdout + r2.stderr
+              assert "::error file=warn.rs::" in r2.stdout, r2.stdout
+
+              # 3. max disabled (warn=150, max=0): passes even when exceeding 150 B
+              r3 = run_case(150, 0)
+              assert r3.returncode == 0, r3.stdout + r3.stderr
+              assert "::warning file=warn.rs::" in r3.stdout, r3.stdout
+
+          print("PASS: rust-gates .rs file size check regression")
           PY
 
   gates-windows:
