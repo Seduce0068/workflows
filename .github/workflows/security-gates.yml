@@ -213,6 +213,99 @@ jobs:
           bin="$(go env GOPATH)/bin/betterleaks"
           "$bin" git --no-banner --redact --exit-code 1 --log-opts "$SPEC" .
 
+      - name: 変更設定ファイル構文検証（YAML / JSON / TOML）
+        shell: bash
+        env:
+          SPEC: ${{ steps.range.outputs.spec }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys, tomllib, yaml
+
+          spec = os.environ["SPEC"]
+          out = subprocess.check_output(
+              ["git", "-c", "core.quotepath=false", "log", "--format=", "--name-only", "--diff-filter=ACMR", spec],
+              text=True,
+          )
+          files = sorted({line.strip() for line in out.splitlines() if line.strip()})
+          checked = 0
+          errors = []
+          for rel in files:
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              try:
+                  if ext in (".yml", ".yaml"):
+                      checked += 1
+                      list(yaml.safe_load_all(p.read_text(encoding="utf-8")))
+                  elif ext == ".json":
+                      checked += 1
+                      json.loads(p.read_text(encoding="utf-8"))
+                  elif ext == ".toml":
+                      checked += 1
+                      tomllib.loads(p.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  errors.append((rel, str(exc)))
+          if errors:
+              for rel, msg in errors:
+                  print(f"::error file={rel}::設定ファイルの構文エラーを検知しました: {msg}")
+              sys.exit(1)
+          print(f"Verified syntax of {checked} changed YAML/JSON/TOML files")
+          PY
+
+      - name: Workflow 40桁 SHA ピン留め検証
+        shell: bash
+        env:
+          SPEC: ${{ steps.range.outputs.spec }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys, yaml
+
+          spec = os.environ["SPEC"]
+          out = subprocess.check_output(
+              ["git", "-c", "core.quotepath=false", "log", "--format=", "--name-only", "--diff-filter=ACMR", spec],
+              text=True,
+          )
+          wf_files = sorted({
+              line.strip()
+              for line in out.splitlines()
+              if re.match(r"^\.github/workflows/[^/]+\.ya?ml$", line.strip())
+          })
+          sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+          checked = 0
+          errors = []
+          for rel in wf_files:
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              data = yaml.safe_load(p.read_text(encoding="utf-8"))
+              if not isinstance(data, dict) or not isinstance(data.get("jobs"), dict):
+                  continue
+              for job_name, job in data["jobs"].items():
+                  if not isinstance(job, dict):
+                      continue
+                  job_uses = job.get("uses")
+                  if isinstance(job_uses, str) and not job_uses.startswith("./"):
+                      checked += 1
+                      if not sha_pin_re.match(job_uses):
+                          errors.append((rel, f"job '{job_name}' uses unpinned ref: {job_uses}"))
+                  for idx, step in enumerate(job.get("steps") or []):
+                      if not isinstance(step, dict):
+                          continue
+                      step_uses = step.get("uses")
+                      if isinstance(step_uses, str) and not step_uses.startswith("./"):
+                          checked += 1
+                          if not sha_pin_re.match(step_uses):
+                              errors.append((rel, f"job '{job_name}' step #{idx} uses unpinned ref: {step_uses}"))
+          if errors:
+              for rel, msg in errors:
+                  print(f"::error file={rel}::GitHub Actions の 40 桁 SHA ピン留め違反: {msg}")
+              sys.exit(1)
+          print(f"Verified {checked} external uses refs across {len(wf_files)} changed workflow files")
+          PY
+
       - name: 変更画像の検出
         id: changed-images
         shell: bash

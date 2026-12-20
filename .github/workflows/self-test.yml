@@ -27,6 +27,7 @@ jobs:
       working_directory: fixtures/hello
       warn_rs_bytes: 50000
       max_rs_bytes: 65536
+      deny_prod_unwrap: true
       env_vars: |
         SELFTEST_ENV=ok
       extra_gates: |
@@ -336,6 +337,71 @@ jobs:
               assert "::warning file=warn.rs::" in r3.stdout, r3.stdout
 
           print("PASS: rust-gates .rs file size check regression")
+          PY
+
+      - name: security-gates.yml の設定ファイル構文・SHA ピン検証回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/security-gates.yml").read_text(encoding="utf-8"))
+          steps = data["jobs"]["diff-gates"]["steps"]
+          syntax_script = next(s for s in steps if s.get("name") == "変更設定ファイル構文検証（YAML / JSON / TOML）")["run"]
+          sha_script = next(s for s in steps if s.get("name") == "Workflow 40桁 SHA ピン留め検証")["run"]
+
+          with tempfile.TemporaryDirectory() as td:
+              repo = pathlib.Path(td)
+              subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.name", "Seduce0068"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.email", "32996406+Seduce0068@users.noreply.github.com"], cwd=repo, check=True)
+
+              (repo / "init.txt").write_text("init\n", encoding="utf-8")
+              subprocess.run(["git", "add", "init.txt"], cwd=repo, check=True)
+              subprocess.run(["git", "commit", "--quiet", "-m", "init"], cwd=repo, check=True)
+              base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              # Valid config + pinned workflow
+              wf_dir = repo / ".github" / "workflows"
+              wf_dir.mkdir(parents=True)
+              (repo / "ok.json").write_text('{"a": 1}\n', encoding="utf-8")
+              (repo / "ok.toml").write_text('key = "val"\n', encoding="utf-8")
+              (wf_dir / "ci.yml").write_text(
+                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+                  encoding="utf-8",
+              )
+              subprocess.run(["git", "add", "."], cwd=repo, check=True)
+              subprocess.run(["git", "commit", "--quiet", "-m", "valid"], cwd=repo, check=True)
+              good = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              def run_step(script, spec):
+                  env = os.environ.copy()
+                  env.pop("BASH_ENV", None)
+                  env["SPEC"] = spec
+                  return subprocess.run(["bash", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
+
+              r_syn_ok = run_step(syntax_script, f"{base}..{good}")
+              assert r_syn_ok.returncode == 0, r_syn_ok.stdout + r_syn_ok.stderr
+              r_sha_ok = run_step(sha_script, f"{base}..{good}")
+              assert r_sha_ok.returncode == 0, r_sha_ok.stdout + r_sha_ok.stderr
+
+              # Invalid JSON + unpinned workflow
+              (repo / "bad.json").write_text('{"a": }\n', encoding="utf-8")
+              (wf_dir / "ci.yml").write_text(
+                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n",
+                  encoding="utf-8",
+              )
+              subprocess.run(["git", "add", "."], cwd=repo, check=True)
+              subprocess.run(["git", "commit", "--quiet", "-m", "invalid"], cwd=repo, check=True)
+              bad = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              r_syn_bad = run_step(syntax_script, f"{good}..{bad}")
+              assert r_syn_bad.returncode != 0 and "::error file=bad.json::" in r_syn_bad.stdout, r_syn_bad.stdout + r_syn_bad.stderr
+              r_sha_bad = run_step(sha_script, f"{good}..{bad}")
+              assert r_sha_bad.returncode != 0 and "::error file=.github/workflows/ci.yml::" in r_sha_bad.stdout, r_sha_bad.stdout + r_sha_bad.stderr
+
+          print("PASS: security-gates syntax and SHA-pin regression")
           PY
 
   gates-windows:

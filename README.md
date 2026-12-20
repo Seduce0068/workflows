@@ -63,6 +63,7 @@ jobs:
 | `timeout_minutes` | number | `60` | ジョブのタイムアウト（分） |
 | `warn_rs_bytes` | number | `50000` | 1ファイルあたりの `.rs` バイト数警告しきい値（`0` で無効） |
 | `max_rs_bytes` | number | `0` | 1ファイルあたりの `.rs` バイト数上限（超過で失敗。`0` で無効、推奨 `65536`） |
+| `deny_prod_unwrap` | boolean | `false` | 本番ターゲット（`--lib --bins`）で `clippy::unwrap_used` / `expect_used` を禁止する |
 
 `clippy_args` は `-- -D warnings` の後ろに追記される
 （例: `-A clippy::module-inception`）。
