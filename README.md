@@ -240,6 +240,56 @@ jobs:
 | `runner` | string | `ubuntu-24.04` | 実行するランナー |
 | `timeout_minutes` | number | `5` | ジョブのタイムアウト（分） |
 
+## lint-gates.yml
+
+非 Rust ファイル種別を対象とした共通の構文・静的解析ゲート。PR/push 向けの差分検査（`mode: diff`、既定）と、定期監査・手動実行向けの全ファイル検査（`mode: full`）を提供する。該当拡張子のファイルが存在し、かつ有効な項目のみを実行する。
+
+1. **Markdown (`.md`)**: `rumdl check`（GitHub Releases からバイナリを取得し `.sha256` 検証。リポジトリに `.rumdl.toml` / `.markdownlint.*` があれば自動尊重、不在時は `--disable MD013,MD024`）
+2. **Shell (`.sh`)**: `bash -n` + `shellcheck -S warning`
+3. **Python (`.py`)**: `python3` `py_compile`（一時ディレクトリ出力により `__pycache__` 非汚染）
+4. **JS / MJS (`.js`, `.mjs`)**: `node --check`
+5. **GitHub Actions (`.github/workflows/*.yml`, `*.yaml`)**: `actionlint`（GitHub Releases からバイナリを取得し `checksums.txt` で SHA256 検証）
+
+呼び出し例:
+
+```yaml
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@v1
+    with:
+      mode: diff
+```
+
+### 入力
+
+| 名前 | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `mode` | string | `diff` | 実行モード（`diff` または `full`。それ以外は fail-closed で失敗） |
+| `base_sha` | string | `""` | `diff` モード時の比較元 SHA（未指定時は自動判定） |
+| `head_sha` | string | `""` | `diff` モード時の比較先 SHA（未指定時は `github.sha`） |
+| `rumdl_version` | string | `v0.4.2` | 導入する `rumdl` のリリースバージョンタグ |
+| `rumdl_args` | string | `""` | `rumdl check` に追記する任意引数（未指定かつ設定ファイル不在時は `--disable MD013,MD024`） |
+| `actionlint_version` | string | `v1.7.12` | 導入する `actionlint` のリリースバージョンタグ |
+| `enable_markdown` | boolean | `true` | Markdown (`.md`) の `rumdl` 検査を有効にする |
+| `enable_shell` | boolean | `true` | Shell (`.sh`) の `bash -n` / `shellcheck` 検査を有効にする |
+| `enable_python` | boolean | `true` | Python (`.py`) の `py_compile` 検査を有効にする |
+| `enable_js` | boolean | `true` | JS / MJS (`.js`, `.mjs`) の `node --check` 検査を有効にする |
+| `enable_actionlint` | boolean | `true` | GitHub Actions ワークフローの `actionlint` 検査を有効にする |
+| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `timeout_minutes` | number | `15` | ジョブのタイムアウト（分） |
+
+### 運用メモ
+
+- `inputs.mode` が `diff` / `full` 以外の値のときは `validate-inputs` ジョブがエラー終了する（fail-closed）。
+- `self-test.yml` で YAML / bash 構文・SHA ピン留め・ファイル収集・Python / JS / Shell 回帰テストを実行し、PR 時は `lint-gates-diff` ジョブで自身に対して `rumdl` と `actionlint` を実行する。
+
 ## 公開リポジトリの注意
 
 - このリポジトリは public。シークレット、個人情報、内部 URL を置かない。

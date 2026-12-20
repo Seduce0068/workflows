@@ -1,4 +1,4 @@
-# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml 自体の回帰テスト。
+# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml / lint-gates.yml 自体の回帰テスト。
 # fixtures/hello で固定ゲート・apt・wasm・env_vars・audit を、
 # fixtures/clippy-args で clippy_args を検証し、
 # security-gates-regression / security-gates-diff で全ワークフローの構文・正規表現・差分ゲートを検証する。
@@ -55,6 +55,12 @@ jobs:
     with:
       mode: diff
 
+  lint-gates-diff:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/lint-gates.yml
+    with:
+      mode: diff
+
   security-gates-regression:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -85,6 +91,9 @@ jobs:
               assert isinstance(data, dict) and "jobs" in data, f"invalid workflow structure: {wf_path}"
               if wf_path.name == "security-gates.yml":
                   for job_name in ("validate-inputs", "diff-gates", "full-history-audit"):
+                      assert job_name in data["jobs"], f"missing job: {job_name}"
+              if wf_path.name == "lint-gates.yml":
+                  for job_name in ("validate-inputs", "lint-gates"):
                       assert job_name in data["jobs"], f"missing job: {job_name}"
 
               for job_name, job in data["jobs"].items():
@@ -121,6 +130,11 @@ jobs:
         run: |
           set -euo pipefail
           # security-gates.yml から実際の正規表現定数を抽出し、回帰テストを実行する
+          ALLOWED_EMAIL_REGEX=""
+          GENERIC_PII_REGEX=""
+          BETTERLEAKS_VER_REGEX=""
+          IMAGE_EXT_REGEX=""
+          SHA_REGEX=""
           eval "$(python3 - <<'PY'
           import pathlib, re, shlex, yaml
 
@@ -167,25 +181,25 @@ jobs:
           }
           check_ident "32996406+Seduce0068@users.noreply.github.com" "noreply@github.com"
           check_ident "1+bot@users.noreply.github.com" "1+bot@users.noreply.github.com"
-          ! check_ident "dev@example.com" "noreply@github.com"
-          ! check_ident "32996406+Seduce0068@users.noreply.github.com" "dev@example.com"
-          ! check_ident "dsh-agent@users.noreply.github.com" "noreply@github.com"
+          if check_ident "dev@example.com" "noreply@github.com"; then exit 1; fi
+          if check_ident "32996406+Seduce0068@users.noreply.github.com" "dev@example.com"; then exit 1; fi
+          if check_ident "dsh-agent@users.noreply.github.com" "noreply@github.com"; then exit 1; fi
           echo "PASS: noreply identity regression"
 
           # 2. betterleaks_version 形式検証
           [[ "v1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
           [[ "v1.2.3-rc1" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "main" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]
+          if [[ "main" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
+          if [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
+          if [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
           echo "PASS: betterleaks_version format regression"
 
           # 2b. SHA 形式検証（git オプションインジェクション防止）
           [[ "0123456789abcdef0123456789abcdef01234567" =~ $SHA_REGEX ]]
           [[ "deadbee" =~ $SHA_REGEX ]]
-          ! [[ "--all" =~ $SHA_REGEX ]]
-          ! [[ "-n1" =~ $SHA_REGEX ]]
-          ! [[ "HEAD~1" =~ $SHA_REGEX ]]
+          if [[ "--all" =~ $SHA_REGEX ]]; then exit 1; fi
+          if [[ "-n1" =~ $SHA_REGEX ]]; then exit 1; fi
+          if [[ "HEAD~1" =~ $SHA_REGEX ]]; then exit 1; fi
           echo "PASS: sha format regression"
 
           # 3. 一時 git リポジトリで差分 PII（汎用・固有・hygiene-allow・削除行）と変更画像検出を検証
@@ -222,7 +236,7 @@ jobs:
           }
 
           added_clean="$(extract_added "${base_sha}..${head_clean}")"
-          ! grep -Eq "$GENERIC_PII_REGEX" <<< "$added_clean"
+          if grep -Eq "$GENERIC_PII_REGEX" <<< "$added_clean"; then exit 1; fi
           imgs_clean="$(git -C "$repo" log --format='' --name-only --diff-filter=ACMR "${base_sha}..${head_clean}" | sort -u | grep -Ei "$IMAGE_EXT_REGEX" || true)"
           test -z "$imgs_clean"
           echo "PASS: clean diff, deletion-only, hygiene-allow, and non-image artifacts"
@@ -402,6 +416,118 @@ jobs:
               assert r_sha_bad.returncode != 0 and "::error file=.github/workflows/ci.yml::" in r_sha_bad.stdout, r_sha_bad.stdout + r_sha_bad.stderr
 
           print("PASS: security-gates syntax and SHA-pin regression")
+          PY
+
+      - name: lint-gates.yml のファイル収集・Python・JS・Shell・バージョン検証回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, shutil, subprocess, tempfile, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/lint-gates.yml").read_text(encoding="utf-8"))
+          steps = data["jobs"]["lint-gates"]["steps"]
+          by_name = {s.get("name"): s["run"] for s in steps if "run" in s}
+
+          targets_script = by_name["対象ファイルの収集"]
+          md_script = by_name["Markdown 検査（rumdl）"]
+          sh_script = by_name["Shell 検査（bash -n / shellcheck）"]
+          py_script = by_name["Python 検査（py_compile）"]
+          js_script = by_name["JS / MJS 検査（node --check）"]
+          wf_script = by_name["GitHub Actions 検査（actionlint）"]
+
+          # Version regex checks for rumdl and actionlint
+          for name, script in (("rumdl", md_script), ("actionlint", wf_script)):
+              m = re.search(r'\[\[ "\$VERSION" =~ (\^.+?) \]\]', script)
+              assert m, f"missing version regex in {name}"
+              pat = re.compile(m.group(1))
+              assert pat.match("v0.4.2") and pat.match("v1.7.12") and pat.match("v1.0.0-rc1")
+              assert not pat.match("main") and not pat.match("0.4.2") and not pat.match("v0.4.2;id")
+
+          with tempfile.TemporaryDirectory() as td:
+              repo = pathlib.Path(td) / "repo"
+              repo.mkdir()
+              subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.name", "Seduce0068"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.email", "32996406+Seduce0068@users.noreply.github.com"], cwd=repo, check=True)
+
+              (repo / "init.txt").write_text("init\n", encoding="utf-8")
+              subprocess.run(["git", "add", "init.txt"], cwd=repo, check=True)
+              subprocess.run(["git", "commit", "--quiet", "-m", "init"], cwd=repo, check=True)
+              base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              wf_dir = repo / ".github" / "workflows"
+              wf_dir.mkdir(parents=True)
+              (repo / "doc.md").write_text("# Hello\n", encoding="utf-8")
+              (repo / "ok.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\necho ok\n", encoding="utf-8")
+              (repo / "ok.py").write_text("x = 1 + 2\n", encoding="utf-8")
+              (repo / "ok.js").write_text("const x = 1 + 2;\n", encoding="utf-8")
+              (repo / "ok.mjs").write_text("export const y = 3;\n", encoding="utf-8")
+              (wf_dir / "ci.yml").write_text("name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n", encoding="utf-8")
+              subprocess.run(["git", "add", "."], cwd=repo, check=True)
+              subprocess.run(["git", "commit", "--quiet", "-m", "valid files"], cwd=repo, check=True)
+              good = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              def run_bash(script, extra_env):
+                  env = os.environ.copy()
+                  env.pop("BASH_ENV", None)
+                  env.update(extra_env)
+                  return subprocess.run(["bash", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
+
+              gh_out = pathlib.Path(td) / "gh_out.txt"
+              runner_tmp = pathlib.Path(td) / "runner_tmp"
+              runner_tmp.mkdir()
+
+              r_tgt = run_bash(targets_script, {
+                  "MODE": "diff",
+                  "INPUT_BASE": base,
+                  "INPUT_HEAD": good,
+                  "EVENT_NAME": "pull_request",
+                  "PR_BASE": "",
+                  "PR_HEAD": "",
+                  "PUSH_BEFORE": "",
+                  "CUR_SHA": good,
+                  "RUNNER_TEMP": str(runner_tmp),
+                  "GITHUB_OUTPUT": str(gh_out),
+              })
+              assert r_tgt.returncode == 0, r_tgt.stdout + r_tgt.stderr
+              kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
+              for k in ("md", "sh", "py", "js", "wf"):
+                  assert kv[f"has_{k}"] == "true", kv
+              assert kv["count_js"] == "2", kv
+              list_dir = pathlib.Path(kv["list_dir"])
+
+              # Valid Python, JS/MJS, and Shell
+              r_py = run_bash(py_script, {"LIST_FILE": str(list_dir / "py.list")})
+              assert r_py.returncode == 0, r_py.stdout + r_py.stderr
+              assert not (repo / "__pycache__").exists()
+
+              r_js = run_bash(js_script, {"LIST_FILE": str(list_dir / "js.list")})
+              assert r_js.returncode == 0, r_js.stdout + r_js.stderr
+
+              if shutil.which("shellcheck"):
+                  r_sh = run_bash(sh_script, {"LIST_FILE": str(list_dir / "sh.list")})
+                  assert r_sh.returncode == 0, r_sh.stdout + r_sh.stderr
+
+              # Invalid Python, JS, and Shell
+              (repo / "bad.py").write_text("def broken(:\n", encoding="utf-8")
+              (repo / "bad.js").write_text("const x = (;\n", encoding="utf-8")
+              (repo / "bad.sh").write_text("#!/usr/bin/env bash\nif [ 1 -eq 1 ]; then\n", encoding="utf-8")
+              (list_dir / "bad_py.list").write_bytes(b"bad.py\0")
+              (list_dir / "bad_js.list").write_bytes(b"bad.js\0")
+              (list_dir / "bad_sh.list").write_bytes(b"bad.sh\0")
+
+              r_py_bad = run_bash(py_script, {"LIST_FILE": str(list_dir / "bad_py.list")})
+              assert r_py_bad.returncode != 0 and "::error file=bad.py::" in r_py_bad.stdout, r_py_bad.stdout + r_py_bad.stderr
+
+              r_js_bad = run_bash(js_script, {"LIST_FILE": str(list_dir / "bad_js.list")})
+              assert r_js_bad.returncode != 0 and "::error file=bad.js::" in r_js_bad.stdout, r_js_bad.stdout + r_js_bad.stderr
+
+              if shutil.which("shellcheck"):
+                  r_sh_bad = run_bash(sh_script, {"LIST_FILE": str(list_dir / "bad_sh.list")})
+                  assert r_sh_bad.returncode != 0 and "::error file=bad.sh::" in r_sh_bad.stdout, r_sh_bad.stdout + r_sh_bad.stderr
+
+          print("PASS: lint-gates regression")
           PY
 
   gates-windows:

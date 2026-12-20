@@ -1,0 +1,395 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（非 Rust ファイル種別の構文・静的解析ゲート）。
+#
+# - mode=diff（デフォルト、PR/push 向け）: 差分ファイルのみを対象に検査する。
+# - mode=full（手動実行・定期監査向け）: git 管理下の全ファイルを対象に検査する。
+#
+# 対象ファイル種別（該当ファイルが存在し、かつ有効な項目のみ実行）:
+# - Markdown (.md): rumdl check（バイナリ + SHA256 検証）
+# - Shell (.sh): bash -n + shellcheck -S warning
+# - Python (.py): python3 py_compile（__pycache__ 非汚染）
+# - JS / MJS (.js, .mjs): node --check
+# - GitHub Actions (.github/workflows/*.yml, *.yaml): actionlint（バイナリ + SHA256 検証）
+name: Lint gates
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "実行モード（diff または full）"
+        required: false
+        type: string
+        default: diff
+      base_sha:
+        description: "diff モード時の比較元 SHA（未指定時は自動判定）"
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: "diff モード時の比較先 SHA（未指定時は github.sha）"
+        required: false
+        type: string
+        default: ""
+      rumdl_version:
+        description: "導入する rumdl のバージョン（vX.Y.Z タグ）"
+        required: false
+        type: string
+        default: v0.4.2
+      rumdl_args:
+        description: "rumdl check に追記する任意引数（未指定かつ設定ファイル不在時は --disable MD013,MD024）"
+        required: false
+        type: string
+        default: ""
+      actionlint_version:
+        description: "導入する actionlint のバージョン（vX.Y.Z タグ）"
+        required: false
+        type: string
+        default: v1.7.12
+      enable_markdown:
+        description: "Markdown (.md) の rumdl 検査を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_shell:
+        description: "Shell (.sh) の bash -n / shellcheck 検査を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_python:
+        description: "Python (.py) の py_compile 検査を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_js:
+        description: "JS / MJS (.js, .mjs) の node --check 検査を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_actionlint:
+        description: "GitHub Actions ワークフローの actionlint 検査を有効にする"
+        required: false
+        type: boolean
+        default: true
+      runner:
+        description: "実行するランナー"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 15
+
+jobs:
+  validate-inputs:
+    if: inputs.mode != 'diff' && inputs.mode != 'full'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 実行モードの検証（fail-closed）
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          echo "::error::不正な mode です: '${MODE}'（diff または full を指定してください）"
+          exit 1
+
+  lint-gates:
+    if: inputs.mode == 'diff' || inputs.mode == 'full'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 対象ファイルの収集
+        id: targets
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          INPUT_BASE: ${{ inputs.base_sha }}
+          INPUT_HEAD: ${{ inputs.head_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SPEC=""
+          if [ "$MODE" = "diff" ]; then
+            sha_re='^[0-9a-fA-F]{7,40}$'
+            HEAD="${INPUT_HEAD:-$CUR_SHA}"
+            if [[ ! "$HEAD" =~ $sha_re ]] || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
+              echo "::error::指定された head_sha が不正または解決できません: ${HEAD}" >&2
+              exit 1
+            fi
+            if [ -n "$INPUT_BASE" ]; then
+              if [[ ! "$INPUT_BASE" =~ $sha_re ]] || ! git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null; then
+                echo "::error::指定された base_sha が不正または解決できません: ${INPUT_BASE}" >&2
+                exit 1
+              fi
+              SPEC="${INPUT_BASE}..${HEAD}"
+            elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+              if [[ ! "$PR_BASE" =~ $sha_re ]] || [[ ! "$PR_HEAD" =~ $sha_re ]]; then
+                echo "::error::PR の base/head SHA 形式が不正です" >&2
+                exit 1
+              fi
+              SPEC="${PR_BASE}..${PR_HEAD}"
+            elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && [[ "$PUSH_BEFORE" =~ $sha_re ]] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              SPEC="${PUSH_BEFORE}..${HEAD}"
+            else
+              echo "::error::比較範囲を特定できません（base_sha / PR base / push before のいずれも解決できません）" >&2
+              exit 1
+            fi
+          fi
+
+          LIST_DIR="${RUNNER_TEMP:-/tmp}/lint-targets"
+          rm -rf "$LIST_DIR"
+          mkdir -p "$LIST_DIR"
+          export SPEC LIST_DIR
+
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+
+          mode = os.environ["MODE"]
+          spec = os.environ["SPEC"]
+          list_dir = pathlib.Path(os.environ["LIST_DIR"])
+
+          if mode == "diff":
+              raw = subprocess.check_output(
+                  ["git", "-c", "core.quotepath=false", "diff", "-z", "--name-only", "--diff-filter=ACMR", spec]
+              )
+          else:
+              raw = subprocess.check_output(["git", "-c", "core.quotepath=false", "ls-files", "-z"])
+
+          files = sorted({p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p})
+          buckets = {"md": [], "sh": [], "py": [], "js": [], "wf": []}
+          wf_re = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+
+          for rel in files:
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              if ext == ".md":
+                  buckets["md"].append(rel)
+              elif ext == ".sh":
+                  buckets["sh"].append(rel)
+              elif ext == ".py":
+                  buckets["py"].append(rel)
+              elif ext in (".js", ".mjs"):
+                  buckets["js"].append(rel)
+              if wf_re.match(rel):
+                  buckets["wf"].append(rel)
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          out_lines = [f"list_dir={list_dir}"]
+          for key, items in buckets.items():
+              list_path = list_dir / f"{key}.list"
+              with list_path.open("wb") as fh:
+                  for item in items:
+                      fh.write(item.encode("utf-8", errors="surrogateescape") + b"\0")
+              out_lines.append(f"has_{key}={'true' if items else 'false'}")
+              out_lines.append(f"count_{key}={len(items)}")
+              print(f"Collected {len(items)} {key} target(s)")
+
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(out_lines) + "\n")
+          PY
+
+      - name: Markdown 検査（rumdl）
+        if: inputs.enable_markdown && steps.targets.outputs.has_md == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.rumdl_version }}
+          RUMDL_ARGS: ${{ inputs.rumdl_args }}
+          LIST_FILE: ${{ steps.targets.outputs.list_dir }}/md.list
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::rumdl_version の形式が不正です: $VERSION"
+            exit 1
+          fi
+          if [ -n "$RUMDL_ARGS" ] && ! [[ "$RUMDL_ARGS" =~ ^[A-Za-z0-9_.,=:/\ +-]+$ ]]; then
+            echo "::error::rumdl_args に許可されていない文字が含まれています"
+            exit 1
+          fi
+
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) target="x86_64-unknown-linux-gnu" ;;
+            aarch64|arm64) target="aarch64-unknown-linux-gnu" ;;
+            *)
+              echo "::error::未対応のアーキテクチャです: ${arch}"
+              exit 1
+              ;;
+          esac
+
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rumdl.XXXXXX")"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          archive="rumdl-${VERSION}-${target}.tar.gz"
+          base_url="https://github.com/rvben/rumdl/releases/download/${VERSION}"
+          curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"
+          curl -fsSL "${base_url}/${archive}.sha256" -o "${tmp_dir}/${archive}.sha256"
+
+          expected="$(awk '{print $1}' "${tmp_dir}/${archive}.sha256")"
+          if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::rumdl の SHA256 形式が不正です"
+            exit 1
+          fi
+          (cd "$tmp_dir" && printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -)
+
+          tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
+          rumdl_bin="$(find "$tmp_dir" -maxdepth 2 -type f -name rumdl -perm -u+x | head -n 1)"
+          if [ -z "$rumdl_bin" ]; then
+            echo "::error::rumdl バイナリの展開に失敗しました"
+            exit 1
+          fi
+          "$rumdl_bin" --version
+
+          rumdl_extra=()
+          if [ -n "$RUMDL_ARGS" ]; then
+            read -r -a rumdl_extra <<< "$RUMDL_ARGS"
+          elif [ ! -f .rumdl.toml ] && [ ! -f rumdl.toml ] && \
+               [ ! -f .markdownlint.json ] && [ ! -f .markdownlint.jsonc ] && \
+               [ ! -f .markdownlint.yaml ] && [ ! -f .markdownlint.yml ]; then
+            rumdl_extra=(--disable "MD013,MD024")
+          fi
+
+          if [ "${#rumdl_extra[@]}" -gt 0 ]; then
+            xargs -0 "$rumdl_bin" check "${rumdl_extra[@]}" -- < "$LIST_FILE"
+          else
+            xargs -0 "$rumdl_bin" check -- < "$LIST_FILE"
+          fi
+
+      - name: Shell 検査（bash -n / shellcheck）
+        if: inputs.enable_shell && steps.targets.outputs.has_sh == 'true'
+        shell: bash
+        env:
+          LIST_FILE: ${{ steps.targets.outputs.list_dir }}/sh.list
+        run: |
+          set -euo pipefail
+          failed=0
+          checked=0
+          while IFS= read -r -d '' f; do
+            checked=$((checked + 1))
+            if ! bash -n "$f"; then
+              echo "::error file=${f}::bash -n 構文エラーを検知しました"
+              failed=1
+            fi
+            if ! shellcheck -S warning "$f"; then
+              echo "::error file=${f}::shellcheck 警告以上を検知しました"
+              failed=1
+            fi
+          done < "$LIST_FILE"
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified ${checked} shell script(s) with bash -n and shellcheck"
+
+      - name: Python 検査（py_compile）
+        if: inputs.enable_python && steps.targets.outputs.has_py == 'true'
+        shell: bash
+        env:
+          LIST_FILE: ${{ steps.targets.outputs.list_dir }}/py.list
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, py_compile, sys, tempfile
+
+          raw = pathlib.Path(os.environ["LIST_FILE"]).read_bytes()
+          files = [p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p]
+          errors = []
+          with tempfile.TemporaryDirectory() as td:
+              for idx, rel in enumerate(files):
+                  try:
+                      py_compile.compile(rel, cfile=os.path.join(td, f"m{idx}.pyc"), doraise=True)
+                  except py_compile.PyCompileError as exc:
+                      errors.append((rel, exc.msg))
+          if errors:
+              for rel, msg in errors:
+                  print(f"::error file={rel}::Python 構文エラーを検知しました: {msg}")
+              sys.exit(1)
+          print(f"Verified syntax of {len(files)} Python file(s)")
+          PY
+
+      - name: JS / MJS 検査（node --check）
+        if: inputs.enable_js && steps.targets.outputs.has_js == 'true'
+        shell: bash
+        env:
+          LIST_FILE: ${{ steps.targets.outputs.list_dir }}/js.list
+        run: |
+          set -euo pipefail
+          failed=0
+          checked=0
+          while IFS= read -r -d '' f; do
+            checked=$((checked + 1))
+            if ! node --check "$f"; then
+              echo "::error file=${f}::node --check 構文エラーを検知しました"
+              failed=1
+            fi
+          done < "$LIST_FILE"
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified syntax of ${checked} JS/MJS file(s)"
+
+      - name: GitHub Actions 検査（actionlint）
+        if: inputs.enable_actionlint && steps.targets.outputs.has_wf == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.actionlint_version }}
+          LIST_FILE: ${{ steps.targets.outputs.list_dir }}/wf.list
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::actionlint_version の形式が不正です: $VERSION"
+            exit 1
+          fi
+
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) go_arch="amd64" ;;
+            aarch64|arm64) go_arch="arm64" ;;
+            *)
+              echo "::error::未対応のアーキテクチャです: ${arch}"
+              exit 1
+              ;;
+          esac
+
+          ver="${VERSION#v}"
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/actionlint.XXXXXX")"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          archive="actionlint_${ver}_linux_${go_arch}.tar.gz"
+          checksums="actionlint_${ver}_checksums.txt"
+          base_url="https://github.com/rhysd/actionlint/releases/download/${VERSION}"
+          curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"
+          curl -fsSL "${base_url}/${checksums}" -o "${tmp_dir}/${checksums}"
+
+          expected="$(awk -v f="$archive" '$2 == f {print $1}' "${tmp_dir}/${checksums}")"
+          if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::actionlint の SHA256 チェックサムが見つかりません: ${archive}"
+            exit 1
+          fi
+          (cd "$tmp_dir" && printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -)
+
+          tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
+          actionlint_bin="$(find "$tmp_dir" -maxdepth 2 -type f -name actionlint -perm -u+x | head -n 1)"
+          if [ -z "$actionlint_bin" ]; then
+            echo "::error::actionlint バイナリの展開に失敗しました"
+            exit 1
+          fi
+          "$actionlint_bin" -version
+
+          xargs -0 "$actionlint_bin" -- < "$LIST_FILE"
