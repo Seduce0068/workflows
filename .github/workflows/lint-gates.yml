@@ -263,7 +263,7 @@ jobs:
           elif [ ! -f .rumdl.toml ] && [ ! -f rumdl.toml ] && \
                [ ! -f .markdownlint.json ] && [ ! -f .markdownlint.jsonc ] && \
                [ ! -f .markdownlint.yaml ] && [ ! -f .markdownlint.yml ]; then
-            rumdl_extra=(--disable MD013,MD024)
+            rumdl_extra=(--disable "MD013,MD024")
           fi
 
           if [ "${#rumdl_extra[@]}" -gt 0 ]; then

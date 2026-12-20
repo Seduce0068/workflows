@@ -181,25 +181,25 @@ jobs:
           }
           check_ident "32996406+Seduce0068@users.noreply.github.com" "noreply@github.com"
           check_ident "1+bot@users.noreply.github.com" "1+bot@users.noreply.github.com"
-          ! check_ident "dev@example.com" "noreply@github.com"
-          ! check_ident "32996406+Seduce0068@users.noreply.github.com" "dev@example.com"
-          ! check_ident "dsh-agent@users.noreply.github.com" "noreply@github.com"
+          if check_ident "dev@example.com" "noreply@github.com"; then exit 1; fi
+          if check_ident "32996406+Seduce0068@users.noreply.github.com" "dev@example.com"; then exit 1; fi
+          if check_ident "dsh-agent@users.noreply.github.com" "noreply@github.com"; then exit 1; fi
           echo "PASS: noreply identity regression"
 
           # 2. betterleaks_version 形式検証
           [[ "v1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
           [[ "v1.2.3-rc1" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "main" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]
-          ! [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]
+          if [[ "main" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
+          if [[ "1.10.1" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
+          if [[ "v1.10.1;id" =~ $BETTERLEAKS_VER_REGEX ]]; then exit 1; fi
           echo "PASS: betterleaks_version format regression"
 
           # 2b. SHA 形式検証（git オプションインジェクション防止）
           [[ "0123456789abcdef0123456789abcdef01234567" =~ $SHA_REGEX ]]
           [[ "deadbee" =~ $SHA_REGEX ]]
-          ! [[ "--all" =~ $SHA_REGEX ]]
-          ! [[ "-n1" =~ $SHA_REGEX ]]
-          ! [[ "HEAD~1" =~ $SHA_REGEX ]]
+          if [[ "--all" =~ $SHA_REGEX ]]; then exit 1; fi
+          if [[ "-n1" =~ $SHA_REGEX ]]; then exit 1; fi
+          if [[ "HEAD~1" =~ $SHA_REGEX ]]; then exit 1; fi
           echo "PASS: sha format regression"
 
           # 3. 一時 git リポジトリで差分 PII（汎用・固有・hygiene-allow・削除行）と変更画像検出を検証
@@ -236,7 +236,7 @@ jobs:
           }
 
           added_clean="$(extract_added "${base_sha}..${head_clean}")"
-          ! grep -Eq "$GENERIC_PII_REGEX" <<< "$added_clean"
+          if grep -Eq "$GENERIC_PII_REGEX" <<< "$added_clean"; then exit 1; fi
           imgs_clean="$(git -C "$repo" log --format='' --name-only --diff-filter=ACMR "${base_sha}..${head_clean}" | sort -u | grep -Ei "$IMAGE_EXT_REGEX" || true)"
           test -z "$imgs_clean"
           echo "PASS: clean diff, deletion-only, hygiene-allow, and non-image artifacts"
