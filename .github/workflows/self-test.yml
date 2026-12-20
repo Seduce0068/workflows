@@ -1,4 +1,4 @@
-# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml / lint-gates.yml 自体の回帰テスト。
+# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml / lint-gates.yml / pr-harness-guard.yml 自体の回帰テスト。
 # fixtures/hello で固定ゲート・apt・wasm・env_vars・audit を、
 # fixtures/clippy-args で clippy_args を検証し、
 # security-gates-regression / security-gates-diff で全ワークフローの構文・正規表現・差分ゲートを検証する。
@@ -95,6 +95,8 @@ jobs:
               if wf_path.name == "lint-gates.yml":
                   for job_name in ("validate-inputs", "lint-gates"):
                       assert job_name in data["jobs"], f"missing job: {job_name}"
+              if wf_path.name == "pr-harness-guard.yml":
+                  assert "check-author-harness" in data["jobs"], "missing job: check-author-harness"
 
               for job_name, job in data["jobs"].items():
                   job_uses = job.get("uses")
@@ -528,6 +530,54 @@ jobs:
                   assert r_sh_bad.returncode != 0 and "::error file=bad.sh::" in r_sh_bad.stdout, r_sh_bad.stdout + r_sh_bad.stderr
 
           print("PASS: lint-gates regression")
+          PY
+
+      - name: pr-harness-guard.yml の回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, yaml
+
+          wf = yaml.safe_load(pathlib.Path(".github/workflows/pr-harness-guard.yml").read_text(encoding="utf-8"))
+          job = wf["jobs"]["check-author-harness"]
+          assert "github.event_name == 'pull_request'" in job["if"], job["if"]
+          run_script = job["steps"][0]["run"]
+
+          def run_guard(body, allow_bot="true"):
+              env = os.environ.copy()
+              env["PR_BODY"] = body
+              env["ALLOW_BOT"] = allow_bot
+              return subprocess.run(["bash", "-c", run_script], env=env, text=True, capture_output=True)
+
+          # Valid canonical declaration
+          r = run_guard("Author-Harness: gemini\n\n## 概要\n")
+          assert r.returncode == 0 and "Verified Author-Harness: gemini" in r.stdout, r.stdout + r.stderr
+
+          # Code fence examples must be ignored (no conflict / no false match)
+          r = run_guard("Author-Harness: gemini\n\n```text\nAuthor-Harness: dsh\n```\n")
+          assert r.returncode == 0 and "Verified Author-Harness: gemini" in r.stdout, r.stdout + r.stderr
+
+          r = run_guard("~~~text\nAuthor-Harness: gemini\n~~~\n")
+          assert r.returncode != 0, "code-fence-only declaration must fail"
+
+          # Bot handling
+          assert run_guard("Author-Harness: bot\n", "true").returncode == 0
+          assert run_guard("Author-Harness: bot\n", "false").returncode != 0
+
+          # Malformed / alias / conflicting declarations must fail
+          for bad in [
+              "",
+              "Author-Harness: gemini-task",
+              "- Author-Harness: gemini",
+              "**Author-Harness**: gemini",
+              "Author-Harness: `gemini`",
+              "Author-Harness: gemini\nAuthor-Harness: dsh",
+          ]:
+              rb = run_guard(bad)
+              assert rb.returncode != 0, f"expected failure for: {bad!r}"
+
+          print("PASS: pr-harness-guard regression")
           PY
 
   gates-windows:
