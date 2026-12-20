@@ -75,6 +75,11 @@ on:
         required: false
         type: number
         default: 0
+      deny_prod_unwrap:
+        description: "本番ターゲット（--lib --bins）で clippy::unwrap_used / expect_used を禁止する（任意）"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   gates:
@@ -339,6 +344,18 @@ jobs:
           clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
           read -r -a clippy_extra <<< "$clippy_flat"
           cargo clippy --all-targets $LOCKED_FLAG -- -D warnings -D clippy::undocumented_unsafe_blocks ${clippy_extra[@]+"${clippy_extra[@]}"}
+
+      - name: 本番 unwrap/expect 禁止（clippy）
+        if: inputs.deny_prod_unwrap
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLIPPY_ARGS: ${{ inputs.clippy_args }}
+        run: |
+          set -euo pipefail
+          clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
+          read -r -a clippy_extra <<< "$clippy_flat"
+          cargo clippy --lib --bins $LOCKED_FLAG -- -D clippy::unwrap_used -D clippy::expect_used ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
