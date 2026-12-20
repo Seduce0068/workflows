@@ -65,6 +65,16 @@ on:
         required: false
         type: number
         default: 60
+      warn_rs_bytes:
+        description: "1ファイルあたりの .rs バイト数警告しきい値（0 で無効、既定 50000）"
+        required: false
+        type: number
+        default: 50000
+      max_rs_bytes:
+        description: "1ファイルあたりの .rs バイト数上限（超過で失敗。0 で無効、推奨: 65536）"
+        required: false
+        type: number
+        default: 0
 
 jobs:
   gates:
@@ -91,6 +101,8 @@ jobs:
           APT_PACKAGES: ${{ inputs.apt_packages }}
           RUNNER_OS: ${{ runner.os }}
           CLIPPY_ARGS: ${{ inputs.clippy_args }}
+          WARN_RS_BYTES: ${{ inputs.warn_rs_bytes }}
+          MAX_RS_BYTES: ${{ inputs.max_rs_bytes }}
         run: |
           set -euo pipefail
           toolchain_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
@@ -154,6 +166,18 @@ jobs:
             exit 1
           fi
           (IFS=' '; printf 'SANITIZED_APT_PACKAGES=%s\n' "${pkgs[*]-}") >> "$GITHUB_ENV"
+          if [[ ! "$WARN_RS_BYTES" =~ ^[0-9]+$ ]]; then
+            echo "::error::warn_rs_bytes は 0 以上の整数で指定してください: $WARN_RS_BYTES"
+            exit 1
+          fi
+          if [[ ! "$MAX_RS_BYTES" =~ ^[0-9]+$ ]]; then
+            echo "::error::max_rs_bytes は 0 以上の整数で指定してください: $MAX_RS_BYTES"
+            exit 1
+          fi
+          if [[ "$MAX_RS_BYTES" -gt 0 && "$WARN_RS_BYTES" -gt "$MAX_RS_BYTES" ]]; then
+            echo "::error::warn_rs_bytes ($WARN_RS_BYTES) は max_rs_bytes ($MAX_RS_BYTES) 以下にしてください"
+            exit 1
+          fi
 
       # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
       # ディスクを使い切るため、GitHub ホスト Linux ランナーのみ不要な同梱物を先に消す。
@@ -260,6 +284,35 @@ jobs:
             fi
             printf '%s\n' "$line" >> "$GITHUB_ENV"
           done <<< "$ENV_VARS"
+
+      - name: ファイルサイズ検査（.rs 上限）
+        if: inputs.warn_rs_bytes > 0 || inputs.max_rs_bytes > 0
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          WARN_RS_BYTES: ${{ inputs.warn_rs_bytes }}
+          MAX_RS_BYTES: ${{ inputs.max_rs_bytes }}
+        run: |
+          set -euo pipefail
+          git rev-parse --is-inside-work-tree >/dev/null
+          failed=0
+          checked=0
+          while IFS= read -r -d '' f; do
+            [[ -f "$f" ]] || continue
+            [[ "$f" == *.pb.rs ]] && continue
+            checked=$((checked + 1))
+            size="$(wc -c < "$f" | tr -d '[:space:]')"
+            if [[ "$MAX_RS_BYTES" -gt 0 && "$size" -gt "$MAX_RS_BYTES" ]]; then
+              echo "::error file=${f}::${f} が max_rs_bytes 上限を超過しています (${size} B > ${MAX_RS_BYTES} B)"
+              failed=1
+            elif [[ "$WARN_RS_BYTES" -gt 0 && "$size" -gt "$WARN_RS_BYTES" ]]; then
+              echo "::warning file=${f}::${f} が warn_rs_bytes しきい値を超過しています (${size} B > ${WARN_RS_BYTES} B)"
+            fi
+          done < <(git ls-files -z -- '*.rs')
+          echo "Checked ${checked} tracked .rs files (warn=${WARN_RS_BYTES} B, max=${MAX_RS_BYTES} B)"
+          if [[ "$failed" -ne 0 ]]; then
+            exit 1
+          fi
 
       - name: 整形（fmt）
         shell: bash
