@@ -395,12 +395,7 @@ jobs:
           config_args=()
           if [ ! -f .github/actionlint.yaml ] && [ ! -f .github/actionlint.yml ]; then
             # actionlint v1.7.12 (2026-03) predates Ubuntu 26.04 GA (2026-09).
-            cat > "${tmp_dir}/actionlint.yaml" <<'YAML'
-self-hosted-runner:
-  labels:
-    - ubuntu-26.04
-    - ubuntu-26.04-arm
-YAML
+            printf 'self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n    - ubuntu-26.04-arm\n' > "${tmp_dir}/actionlint.yaml"
             config_args=(-config-file "${tmp_dir}/actionlint.yaml")
           fi
           xargs -0 "$actionlint_bin" "${config_args[@]}" -- < "$LIST_FILE"
