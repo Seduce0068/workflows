@@ -69,6 +69,11 @@ on:
         required: false
         type: boolean
         default: true
+      enable_non_rust_guard:
+        description: "新規追加の非 Rust スクリプト（.sh/.bash/.zsh/.py/.ps1/.bat/.cmd）を禁止するラチェット検査を有効にする"
+        required: false
+        type: boolean
+        default: true
       runner:
         description: "実行するランナー"
         required: false
@@ -191,7 +196,7 @@ jobs:
                   buckets["wf"].append(rel)
 
           gh_out = os.environ.get("GITHUB_OUTPUT")
-          out_lines = [f"list_dir={list_dir}"]
+          out_lines = [f"list_dir={list_dir}", f"spec={spec}"]
           for key, items in buckets.items():
               list_path = list_dir / f"{key}.list"
               with list_path.open("wb") as fh:
@@ -399,3 +404,86 @@ jobs:
             config_args=(-config-file "${tmp_dir}/actionlint.yaml")
           fi
           xargs -0 "$actionlint_bin" "${config_args[@]}" -- < "$LIST_FILE"
+
+      - name: 新規非 Rust スクリプト抑止（ラチェット検査）
+        if: inputs.enable_non_rust_guard && inputs.mode == 'diff' && steps.targets.outputs.spec != ''
+        shell: bash
+        env:
+          SPEC: ${{ steps.targets.outputs.spec }}
+        run: |
+          set -euo pipefail
+          guard_src="${RUNNER_TEMP:-/tmp}/non_rust_guard.rs"
+          guard_bin="${RUNNER_TEMP:-/tmp}/non_rust_guard"
+          cat << 'RS' > "$guard_src"
+          #![forbid(unsafe_code)]
+          use std::env;
+          use std::fs;
+          use std::path::Path;
+          use std::process::{Command, ExitCode};
+
+          const BLOCKED_EXTS: &[&str] = &[".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd"];
+
+          fn load_allowlist(path: &Path) -> Vec<String> {
+              let Ok(text) = fs::read_to_string(path) else {
+                  return Vec::new();
+              };
+              text.lines()
+                  .map(str::trim)
+                  .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                  .filter_map(|l| l.split_whitespace().next())
+                  .map(|p| p.trim_start_matches("./").to_string())
+                  .collect()
+          }
+
+          fn is_allowed(rel: &str, allowlist: &[String]) -> bool {
+              allowlist.iter().any(|entry| {
+                  if entry.ends_with('/') {
+                      rel.starts_with(entry.as_str())
+                  } else {
+                      rel == entry.as_str()
+                  }
+              })
+          }
+
+          fn main() -> ExitCode {
+              let spec = match env::var("SPEC") {
+                  Ok(s) if !s.is_empty() => s,
+                  _ => return ExitCode::SUCCESS,
+              };
+              let out = match Command::new("git")
+                  .args(["-c", "core.quotepath=false", "diff", "-z", "--name-only", "--diff-filter=A", &spec])
+                  .output()
+              {
+                  Ok(o) if o.status.success() => o,
+                  Ok(o) => {
+                      eprintln!("::error::git diff の実行に失敗しました: {}", String::from_utf8_lossy(&o.stderr));
+                      return ExitCode::FAILURE;
+                  }
+                  Err(e) => {
+                      eprintln!("::error::git diff の起動に失敗しました: {e}");
+                      return ExitCode::FAILURE;
+                  }
+              };
+              let allowlist = load_allowlist(Path::new(".github/non-rust-allowlist.txt"));
+              let mut blocked = Vec::new();
+              for chunk in out.stdout.split(|b| *b == 0).filter(|c| !c.is_empty()) {
+                  let rel = String::from_utf8_lossy(chunk).into_owned();
+                  let lower = rel.to_ascii_lowercase();
+                  if BLOCKED_EXTS.iter().any(|ext| lower.ends_with(ext)) && !is_allowed(&rel, &allowlist) {
+                      blocked.push(rel);
+                  }
+              }
+              if !blocked.is_empty() {
+                  for rel in &blocked {
+                      eprintln!(
+                          "::error file={rel}::新規の非 Rust スクリプト追加は禁止されています。Rust (.rs) で実装するか、やむを得ない場合のみ .github/non-rust-allowlist.txt に理由付きで登録してください。"
+                      );
+                  }
+                  return ExitCode::FAILURE;
+              }
+              println!("OK: 新規の非 Rust スクリプト追加は検出されませんでした");
+              ExitCode::SUCCESS
+          }
+          RS
+          rustc --edition 2021 "$guard_src" -o "$guard_bin"
+          "$guard_bin"
