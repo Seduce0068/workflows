@@ -97,6 +97,8 @@ jobs:
                       assert job_name in data["jobs"], f"missing job: {job_name}"
               if wf_path.name == "pr-harness-guard.yml":
                   assert "check-author-harness" in data["jobs"], "missing job: check-author-harness"
+              if wf_path.name == "ci-drift-guard.yml":
+                  assert "check-ci-drift" in data["jobs"], "missing job: check-ci-drift"
 
               for job_name, job in data["jobs"].items():
                   job_uses = job.get("uses")
@@ -578,6 +580,61 @@ jobs:
               assert rb.returncode != 0, f"expected failure for: {bad!r}"
 
           print("PASS: pr-harness-guard regression")
+          PY
+
+      - name: ci-drift-guard.yml の回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, yaml
+
+          wf = yaml.safe_load(pathlib.Path(".github/workflows/ci-drift-guard.yml").read_text(encoding="utf-8"))
+          run_script = wf["jobs"]["check-ci-drift"]["steps"][1]["run"]
+
+          def run_case(files, allow_latest="false", expected_sha=""):
+              with tempfile.TemporaryDirectory() as td:
+                  wf_dir = pathlib.Path(td) / ".github" / "workflows"
+                  wf_dir.mkdir(parents=True)
+                  for name, content in files.items():
+                      (wf_dir / name).write_text(content, encoding="utf-8")
+                  env = os.environ.copy()
+                  env["ALLOW_UBUNTU_LATEST"] = allow_latest
+                  env["EXPECTED_WF_SHA"] = expected_sha
+                  return subprocess.run(["bash", "-c", run_script], cwd=td, env=env, text=True, capture_output=True)
+
+          sha_a = "1111111111111111111111111111111111111111"
+          sha_b = "2222222222222222222222222222222222222222"
+
+          # Valid pinned workflow
+          ok_wf = (
+              "name: ok\non: push\njobs:\n  b:\n"
+              "    runs-on: ubuntu-24.04\n"
+              f"    steps:\n      - uses: actions/checkout@{sha_a}\n"
+              f"  r:\n    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@{sha_a}\n"
+          )
+          assert run_case({"ci.yml": ok_wf}, "false", sha_a).returncode == 0
+
+          # ubuntu-latest must fail unless explicitly allowed
+          latest_wf = ok_wf.replace("ubuntu-24.04", "ubuntu-latest")
+          r_lat = run_case({"ci.yml": latest_wf}, "false", sha_a)
+          assert r_lat.returncode != 0 and "ubuntu-latest" in r_lat.stdout
+          assert run_case({"ci.yml": latest_wf}, "true", sha_a).returncode == 0
+
+          # Unpinned uses must fail
+          unpinned_wf = ok_wf.replace(f"@{sha_a}", "@v7")
+          r_unp = run_case({"ci.yml": unpinned_wf}, "false", "")
+          assert r_unp.returncode != 0 and "unpinned uses" in r_unp.stdout
+
+          # Drifted Seduce0068/workflows SHA must fail
+          r_drift = run_case({"ci.yml": ok_wf}, "false", sha_b)
+          assert r_drift.returncode != 0 and "SHA drift" in r_drift.stdout
+
+          # Invalid expected_workflows_sha must fail closed
+          r_bad_sha = run_case({"ci.yml": ok_wf}, "false", "not-a-sha")
+          assert r_bad_sha.returncode != 0
+
+          print("PASS: ci-drift-guard regression")
           PY
 
   gates-windows:

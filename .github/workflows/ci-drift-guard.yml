@@ -1,0 +1,117 @@
+# 再発防止用再利用可能ワークフロー:
+#   - 対象リポジトリの .github/workflows/*.yml(yaml) を検査し、
+#     1. 未固定ランナー (runs-on: ubuntu-latest)
+#     2. 40 桁 commit SHA でピン留めされていない外部 uses: 参照
+#     3. 任意指定 expected_workflows_sha と異なる Seduce0068/workflows 参照
+#     を検知して fail-closed で停止する。
+name: ci-drift-guard
+
+on:
+  workflow_call:
+    inputs:
+      allow_ubuntu_latest:
+        description: "runs-on: ubuntu-latest を許容するか（既定 false = 拒否）"
+        type: boolean
+        required: false
+        default: false
+      expected_workflows_sha:
+        description: "Seduce0068/workflows の期待 40 桁 SHA（空文字で検査スキップ）"
+        type: string
+        required: false
+        default: ""
+      runner:
+        description: "実行ランナー"
+        type: string
+        required: false
+        default: ubuntu-24.04
+      timeout_minutes:
+        description: "タイムアウト（分）"
+        type: number
+        required: false
+        default: 5
+
+permissions:
+  contents: read
+
+jobs:
+  check-ci-drift:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Workflow ドリフト検査（runner 固定化 / 40 桁 SHA / workflows SHA）
+        shell: bash
+        env:
+          ALLOW_UBUNTU_LATEST: ${{ inputs.allow_ubuntu_latest }}
+          EXPECTED_WF_SHA: ${{ inputs.expected_workflows_sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, sys, yaml
+
+          allow_ubuntu_latest = os.environ.get("ALLOW_UBUNTU_LATEST", "false").lower() == "true"
+          expected_wf_sha = os.environ.get("EXPECTED_WF_SHA", "").strip()
+          if expected_wf_sha and not re.fullmatch(r"[0-9a-f]{40}", expected_wf_sha):
+              print(f"::error::expected_workflows_sha must be a 40-char lowercase hex SHA: {expected_wf_sha!r}")
+              sys.exit(1)
+
+          wf_dir = pathlib.Path(".github/workflows")
+          if not wf_dir.is_dir():
+              print("No .github/workflows directory; skipping drift check.")
+              sys.exit(0)
+
+          wf_files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+          sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+          errors = []
+
+          def check_uses(wf_rel: str, where: str, uses_val: str) -> None:
+              if uses_val.startswith("./") or uses_val.startswith("docker://"):
+                  return
+              if not sha_pin_re.match(uses_val):
+                  errors.append((wf_rel, f"unpinned uses in {where}: {uses_val}"))
+                  return
+              if expected_wf_sha and uses_val.startswith("Seduce0068/workflows/"):
+                  actual_sha = uses_val.split("@", 1)[1]
+                  if actual_sha != expected_wf_sha:
+                      errors.append((
+                          wf_rel,
+                          f"Seduce0068/workflows SHA drift in {where}: actual={actual_sha} expected={expected_wf_sha}",
+                      ))
+
+          for wf_path in wf_files:
+              wf_rel = wf_path.as_posix()
+              data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+              if not isinstance(data, dict):
+                  continue
+              jobs = data.get("jobs") or {}
+              if not isinstance(jobs, dict):
+                  continue
+              for job_name, job in jobs.items():
+                  if not isinstance(job, dict):
+                      continue
+                  if not allow_ubuntu_latest:
+                      runs_on = job.get("runs-on")
+                      if runs_on == "ubuntu-latest" or (isinstance(runs_on, list) and "ubuntu-latest" in runs_on):
+                          errors.append((wf_rel, f"unpinned runner ubuntu-latest in job {job_name}"))
+                  job_uses = job.get("uses")
+                  if isinstance(job_uses, str):
+                      check_uses(wf_rel, f"job {job_name}", job_uses)
+                  for idx, step in enumerate(job.get("steps") or []):
+                      if not isinstance(step, dict):
+                          continue
+                      step_uses = step.get("uses")
+                      if isinstance(step_uses, str):
+                          check_uses(wf_rel, f"job {job_name} step #{idx}", step_uses)
+
+          if errors:
+              for wf_rel, msg in errors:
+                  print(f"::error file={wf_rel}::{msg}")
+              print(f"Found {len(errors)} CI drift issue(s).", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"CI drift check passed across {len(wf_files)} workflow file(s).")
+          PY
