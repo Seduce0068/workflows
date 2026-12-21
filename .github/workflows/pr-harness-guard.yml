@@ -27,7 +27,7 @@ on:
 
 jobs:
   check-author-harness:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
@@ -52,12 +52,27 @@ jobs:
           allowed_set = set(allowed)
           allowed_str = "|".join(allowed)
 
-          # Any line attempting to declare Author-Harness (even with bullets/markdown)
-          raw_lines = [
-              line.strip()
-              for line in body.splitlines()
-              if re.match(r"(?i)^(?:[-*]\s+)?(?:\*\*)?Author-Harness(?:\*\*)?\s*:", line.strip())
-          ]
+          # Any line attempting to declare Author-Harness outside fenced code blocks
+          in_fence = False
+          fence_char = ""
+          fence_len = 0
+          raw_lines = []
+          for line in body.splitlines():
+              stripped = line.strip()
+              fm = re.match(r"^(`{3,}|~{3,})", stripped)
+              if fm:
+                  marker = fm.group(1)
+                  if not in_fence:
+                      in_fence = True
+                      fence_char = marker[0]
+                      fence_len = len(marker)
+                  elif marker[0] == fence_char and len(marker) >= fence_len and stripped == marker:
+                      in_fence = False
+                  continue
+              if in_fence:
+                  continue
+              if re.match(r"(?i)^(?:[-*]\s+)?(?:\*\*)?Author-Harness(?:\*\*)?\s*:", stripped):
+                  raw_lines.append(stripped)
           if not raw_lines:
               print(
                   f"::error::PR body must include a standalone line 'Author-Harness: <{allowed_str}>' "
