@@ -1,8 +1,8 @@
 [package]
 name = "wf-check"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Static YAML/JSON/TOML syntax and GitHub Actions 40-char SHA pin checker"
+description = "Static YAML/JSON/TOML syntax, GitHub Actions 40-char SHA pin, and CI drift checker"
 license = "GPL-3.0-or-later"
 
 [dependencies]
