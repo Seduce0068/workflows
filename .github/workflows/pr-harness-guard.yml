@@ -40,7 +40,7 @@ jobs:
           ALLOW_BOT: ${{ inputs.allow_bot }}
         run: |
           set -euo pipefail
-          tmp_rs="$(mktemp "${RUNNER_TEMP:-/tmp}/pr-harness-guard.XXXXXX.rs")"
+          tmp_rs="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_harness_guard_XXXXXX.rs")"
           tmp_bin="${tmp_rs%.rs}"
           trap 'rm -f "$tmp_rs" "$tmp_bin"' EXIT
           cat << 'RS' > "$tmp_rs"
@@ -167,5 +167,5 @@ jobs:
               println!("Verified Author-Harness: {}", parsed[0]);
           }
           RS
-          rustc --edition 2024 "$tmp_rs" -o "$tmp_bin"
+          rustc --edition 2024 --crate-name pr_harness_guard "$tmp_rs" -o "$tmp_bin"
           "$tmp_bin"
