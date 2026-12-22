@@ -366,11 +366,25 @@ jobs:
 
           data = yaml.safe_load(pathlib.Path(".github/workflows/security-gates.yml").read_text(encoding="utf-8"))
           steps = data["jobs"]["diff-gates"]["steps"]
+          install_script = next(s for s in steps if s.get("name") == "wf-check の導入（SHA256 検証付き）")["run"]
           syntax_script = next(s for s in steps if s.get("name") == "変更設定ファイル構文検証（YAML / JSON / TOML）")["run"]
           sha_script = next(s for s in steps if s.get("name") == "Workflow 40桁 SHA ピン留め検証")["run"]
 
           with tempfile.TemporaryDirectory() as td:
-              repo = pathlib.Path(td)
+              tmp_root = pathlib.Path(td)
+              gh_path_file = tmp_root / "github_path"
+              gh_path_file.write_text("", encoding="utf-8")
+              inst_env = os.environ.copy()
+              inst_env.pop("BASH_ENV", None)
+              inst_env["RUNNER_TEMP"] = str(tmp_root)
+              inst_env["GITHUB_PATH"] = str(gh_path_file)
+              r_inst = subprocess.run(["bash", "-c", install_script], env=inst_env, capture_output=True, text=True)
+              assert r_inst.returncode == 0, r_inst.stdout + r_inst.stderr
+              wf_bin_dir = gh_path_file.read_text(encoding="utf-8").strip()
+              assert wf_bin_dir, "GITHUB_PATH was not populated"
+
+              repo = tmp_root / "repo"
+              repo.mkdir()
               subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
               subprocess.run(["git", "config", "user.name", "Seduce0068"], cwd=repo, check=True)
               subprocess.run(["git", "config", "user.email", "32996406+Seduce0068@users.noreply.github.com"], cwd=repo, check=True)
@@ -396,6 +410,7 @@ jobs:
               def run_step(script, spec):
                   env = os.environ.copy()
                   env.pop("BASH_ENV", None)
+                  env["PATH"] = f"{wf_bin_dir}:{env.get('PATH', '')}"
                   env["SPEC"] = spec
                   return subprocess.run(["bash", "-c", script], cwd=repo, env=env, capture_output=True, text=True)
 
