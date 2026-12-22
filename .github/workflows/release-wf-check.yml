@@ -1,0 +1,48 @@
+name: release-wf-check
+
+on:
+  push:
+    tags:
+      - "wf-check-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build and test wf-check
+        shell: bash
+        working-directory: tools/wf-check
+        run: |
+          set -euo pipefail
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: Package binary and SHA256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_bin="wf-check-x86_64-unknown-linux-gnu"
+          cp tools/wf-check/target/release/wf-check "$out_bin"
+          chmod +x "$out_bin"
+          sha256sum "$out_bin" > "${out_bin}.sha256"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/wf-check-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          gh release create "$tag" \
+            wf-check-x86_64-unknown-linux-gnu \
+            wf-check-x86_64-unknown-linux-gnu.sha256 \
+            --title "$tag" \
+            --generate-notes
