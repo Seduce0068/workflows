@@ -59,7 +59,7 @@ jobs:
 | `working_directory` | string | `"."` | `Cargo.toml` のあるディレクトリ |
 | `locked` | boolean | `true` | 各 cargo ゲートに `--locked` を付ける |
 | `audit` | boolean | `false` | `cargo audit` による依存関係監査を実行する |
-| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `60` | ジョブのタイムアウト（分） |
 | `warn_rs_bytes` | number | `50000` | 1ファイルあたりの `.rs` バイト数警告しきい値（`0` で無効） |
 | `max_rs_bytes` | number | `0` | 1ファイルあたりの `.rs` バイト数上限（超過で失敗。`0` で無効、推奨 `65536`） |
@@ -125,7 +125,7 @@ jobs:
 | --- | --- | --- | --- |
 | `betterleaks_version` | string | `v1.10.1` | 導入する Betterleaks の v1 タグ |
 | `go_version` | string | `1.26` | `go install` に使う Go ツールチェーン |
-| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `15` | ジョブのタイムアウト（分） |
 
 ### 運用メモ
@@ -189,7 +189,7 @@ jobs:
 | `head_sha` | string | `""` | `diff` モード時の比較先 SHA（未指定時は `github.sha`） |
 | `betterleaks_version` | string | `v1.10.1` | 導入する Betterleaks の v1 タグ |
 | `go_version` | string | `1.26` | `go install` に使う Go ツールチェーン |
-| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `15` | ジョブのタイムアウト（分） |
 
 ### シークレット
@@ -237,7 +237,7 @@ jobs:
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
 | `allow_bot` | boolean | `true` | 自動生成 PR 用の `bot` トークンを許可する |
-| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `5` | ジョブのタイムアウト（分） |
 
 ## lint-gates.yml
@@ -282,7 +282,7 @@ jobs:
 | `enable_python` | boolean | `true` | Python (`.py`) の `py_compile` 検査を有効にする |
 | `enable_js` | boolean | `true` | JS / MJS (`.js`, `.mjs`) の `node --check` 検査を有効にする |
 | `enable_actionlint` | boolean | `true` | GitHub Actions ワークフローの `actionlint` 検査を有効にする |
-| `runner` | string | `ubuntu-24.04` | 実行するランナー |
+| `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `15` | ジョブのタイムアウト（分） |
 
 ### 運用メモ
