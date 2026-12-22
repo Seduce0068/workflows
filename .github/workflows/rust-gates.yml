@@ -327,12 +327,12 @@ jobs:
       - name: 型チェック（check）
         shell: bash
         working-directory: ${{ inputs.working_directory }}
-        run: cargo check --all-targets $LOCKED_FLAG
+        run: cargo check --all-targets ${LOCKED_FLAG:+"$LOCKED_FLAG"}
 
       - name: テスト（test）
         shell: bash
         working-directory: ${{ inputs.working_directory }}
-        run: cargo test --all-targets $LOCKED_FLAG
+        run: cargo test --all-targets ${LOCKED_FLAG:+"$LOCKED_FLAG"}
 
       - name: lint（clippy）
         shell: bash
@@ -343,7 +343,7 @@ jobs:
           set -euo pipefail
           clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
           read -r -a clippy_extra <<< "$clippy_flat"
-          cargo clippy --all-targets $LOCKED_FLAG -- -D warnings -D clippy::undocumented_unsafe_blocks ${clippy_extra[@]+"${clippy_extra[@]}"}
+          cargo clippy --all-targets ${LOCKED_FLAG:+"$LOCKED_FLAG"} -- -D warnings -D clippy::undocumented_unsafe_blocks ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 本番 unwrap/expect 禁止（clippy）
         if: inputs.deny_prod_unwrap
@@ -355,7 +355,7 @@ jobs:
           set -euo pipefail
           clippy_flat="$(printf '%s' "${CLIPPY_ARGS:-}" | tr '\r\n\t' '   ')"
           read -r -a clippy_extra <<< "$clippy_flat"
-          cargo clippy --lib --bins $LOCKED_FLAG -- -D clippy::unwrap_used -D clippy::expect_used ${clippy_extra[@]+"${clippy_extra[@]}"}
+          cargo clippy --lib --bins ${LOCKED_FLAG:+"$LOCKED_FLAG"} -- -D clippy::unwrap_used -D clippy::expect_used ${clippy_extra[@]+"${clippy_extra[@]}"}
 
       - name: 監査ツール（cargo-audit）の導入
         if: inputs.audit
