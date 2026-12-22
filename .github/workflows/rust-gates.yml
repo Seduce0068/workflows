@@ -59,7 +59,7 @@ on:
         description: "実行するランナー"
         required: false
         type: string
-        default: ubuntu-24.04
+        default: ubuntu-26.04
       timeout_minutes:
         description: "ジョブのタイムアウト（分）"
         required: false

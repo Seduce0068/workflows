@@ -23,7 +23,7 @@ on:
         description: "実行ランナー"
         type: string
         required: false
-        default: ubuntu-24.04
+        default: ubuntu-26.04
       timeout_minutes:
         description: "タイムアウト（分）"
         type: number

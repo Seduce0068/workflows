@@ -62,7 +62,7 @@ jobs:
       mode: diff
 
   security-gates-regression:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -386,7 +386,7 @@ jobs:
               (repo / "ok.json").write_text('{"a": 1}\n', encoding="utf-8")
               (repo / "ok.toml").write_text('key = "val"\n', encoding="utf-8")
               (wf_dir / "ci.yml").write_text(
-                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
                   encoding="utf-8",
               )
               subprocess.run(["git", "add", "."], cwd=repo, check=True)
@@ -407,7 +407,7 @@ jobs:
               # Invalid JSON + unpinned workflow
               (repo / "bad.json").write_text('{"a": }\n', encoding="utf-8")
               (wf_dir / "ci.yml").write_text(
-                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v4\n",
+                  "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n      - uses: actions/checkout@v4\n",
                   encoding="utf-8",
               )
               subprocess.run(["git", "add", "."], cwd=repo, check=True)
@@ -467,7 +467,7 @@ jobs:
               (repo / "ok.py").write_text("x = 1 + 2\n", encoding="utf-8")
               (repo / "ok.js").write_text("const x = 1 + 2;\n", encoding="utf-8")
               (repo / "ok.mjs").write_text("export const y = 3;\n", encoding="utf-8")
-              (wf_dir / "ci.yml").write_text("name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n", encoding="utf-8")
+              (wf_dir / "ci.yml").write_text("name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: echo ok\n", encoding="utf-8")
               subprocess.run(["git", "add", "."], cwd=repo, check=True)
               subprocess.run(["git", "commit", "--quiet", "-m", "valid files"], cwd=repo, check=True)
               good = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
@@ -609,14 +609,14 @@ jobs:
           # Valid pinned workflow
           ok_wf = (
               "name: ok\non: push\njobs:\n  b:\n"
-              "    runs-on: ubuntu-24.04\n"
+              "    runs-on: ubuntu-26.04\n"
               f"    steps:\n      - uses: actions/checkout@{sha_a}\n"
               f"  r:\n    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@{sha_a}\n"
           )
           assert run_case({"ci.yml": ok_wf}, "false", sha_a).returncode == 0
 
           # ubuntu-latest must fail unless explicitly allowed
-          latest_wf = ok_wf.replace("ubuntu-24.04", "ubuntu-latest")
+          latest_wf = ok_wf.replace("ubuntu-26.04", "ubuntu-latest")
           r_lat = run_case({"ci.yml": latest_wf}, "false", sha_a)
           assert r_lat.returncode != 0 and "ubuntu-latest" in r_lat.stdout
           assert run_case({"ci.yml": latest_wf}, "true", sha_a).returncode == 0
