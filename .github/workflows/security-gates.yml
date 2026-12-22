@@ -228,7 +228,7 @@ jobs:
           WF_CHECK_SHA256="ee355cbd40b6a6e4499bddc8a8103b3da7bb9c59b61dd2a270b05679ad08e521"
           install_dir="${RUNNER_TEMP}/wf-check-bin"
           mkdir -p "$install_dir"
-          curl -fsSL "https://github.com/Seduce0068/workflows/releases/download/${WF_CHECK_TAG}/${WF_CHECK_ASSET}" -o "${install_dir}/wf-check"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "https://github.com/Seduce0068/workflows/releases/download/${WF_CHECK_TAG}/${WF_CHECK_ASSET}" -o "${install_dir}/wf-check"
           echo "${WF_CHECK_SHA256}  ${install_dir}/wf-check" | sha256sum -c -
           chmod +x "${install_dir}/wf-check"
           echo "$install_dir" >> "$GITHUB_PATH"
