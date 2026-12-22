@@ -40,63 +40,132 @@ jobs:
           ALLOW_BOT: ${{ inputs.allow_bot }}
         run: |
           set -euo pipefail
-          python3 - << 'PY'
-          import os, re, sys
+          tmp_rs="$(mktemp "${RUNNER_TEMP:-/tmp}/pr-harness-guard.XXXXXX.rs")"
+          tmp_bin="${tmp_rs%.rs}"
+          trap 'rm -f "$tmp_rs" "$tmp_bin"' EXIT
+          cat << 'RS' > "$tmp_rs"
+          use std::collections::BTreeSet;
+          use std::env;
+          use std::process;
 
-          body = os.environ.get("PR_BODY", "")
-          allow_bot = os.environ.get("ALLOW_BOT", "true").lower() == "true"
+          fn fence_marker(stripped: &str) -> Option<(char, usize)> {
+              let mut chars = stripped.chars();
+              let ch = chars.next()?;
+              if ch != '`' && ch != '~' {
+                  return None;
+              }
+              let len = 1 + chars.take_while(|&c| c == ch).count();
+              if len >= 3 { Some((ch, len)) } else { None }
+          }
 
-          allowed = ["dsh", "agy", "opencode", "gemini", "human", "claude"]
-          if allow_bot:
-              allowed.append("bot")
-          allowed_set = set(allowed)
-          allowed_str = "|".join(allowed)
+          fn looks_like_author_harness(stripped: &str) -> bool {
+              let mut s = stripped;
+              if let Some(rest) = s.strip_prefix('-').or_else(|| s.strip_prefix('*')) {
+                  let trimmed = rest.trim_start();
+                  if trimmed.len() < rest.len() {
+                      s = trimmed;
+                  }
+              }
+              if let Some(rest) = s.strip_prefix("**") {
+                  s = rest;
+              }
+              let key = "author-harness";
+              let Some(prefix) = s.get(..key.len()) else {
+                  return false;
+              };
+              if !prefix.eq_ignore_ascii_case(key) {
+                  return false;
+              }
+              let mut rest = &s[key.len()..];
+              if let Some(after_bold) = rest.strip_prefix("**") {
+                  rest = after_bold;
+              }
+              rest.trim_start().starts_with(':')
+          }
 
-          # Any line attempting to declare Author-Harness outside fenced code blocks
-          in_fence = False
-          fence_char = ""
-          fence_len = 0
-          raw_lines = []
-          for line in body.splitlines():
-              stripped = line.strip()
-              fm = re.match(r"^(`{3,}|~{3,})", stripped)
-              if fm:
-                  marker = fm.group(1)
-                  if not in_fence:
-                      in_fence = True
-                      fence_char = marker[0]
-                      fence_len = len(marker)
-                  elif marker[0] == fence_char and len(marker) >= fence_len and stripped == marker:
-                      in_fence = False
-                  continue
-              if in_fence:
-                  continue
-              if re.match(r"(?i)^(?:[-*]\s+)?(?:\*\*)?Author-Harness(?:\*\*)?\s*:", stripped):
-                  raw_lines.append(stripped)
-          if not raw_lines:
-              print(
-                  f"::error::PR body must include a standalone line 'Author-Harness: <{allowed_str}>' "
-                  "(no backticks, bullets, bold, or parenthetical suffixes; put model/env in Author-Model / Author-Env)."
-              )
-              sys.exit(1)
+          fn parse_strict(line: &str) -> Option<String> {
+              let key = "author-harness:";
+              let prefix = line.get(..key.len())?;
+              if !prefix.eq_ignore_ascii_case(key) {
+                  return None;
+              }
+              let token = line[key.len()..].trim();
+              if token.is_empty()
+                  || !token
+                      .bytes()
+                      .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+              {
+                  return None;
+              }
+              Some(token.to_ascii_lowercase())
+          }
 
-          strict_re = re.compile(r"(?i)^Author-Harness:\s*([a-z0-9_-]+)\s*$")
-          parsed = []
-          for line in raw_lines:
-              m = strict_re.match(line)
-              if not m or m.group(1).lower() not in allowed_set:
-                  print(
-                      f"::error::Invalid Author-Harness declaration: '{line}'. "
-                      f"Use exact canonical token 'Author-Harness: <{allowed_str}>' "
-                      "(no aliases like gemini-task/antigravity, no backticks/bullets/parentheticals)."
-                  )
-                  sys.exit(1)
-              parsed.append(m.group(1).lower())
+          fn main() {
+              let body = env::var("PR_BODY").unwrap_or_default();
+              let allow_bot = env::var("ALLOW_BOT")
+                  .unwrap_or_else(|_| "true".to_string())
+                  .eq_ignore_ascii_case("true");
 
-          unique = set(parsed)
-          if len(unique) > 1:
-              print(f"::error::Conflicting Author-Harness declarations found: {sorted(unique)}")
-              sys.exit(1)
+              let mut allowed = vec!["dsh", "agy", "opencode", "gemini", "human", "claude"];
+              if allow_bot {
+                  allowed.push("bot");
+              }
+              let allowed_str = allowed.join("|");
 
-          print(f"Verified Author-Harness: {parsed[0]}")
-          PY
+              let mut in_fence = false;
+              let mut fence_char = '\0';
+              let mut fence_len = 0usize;
+              let mut raw_lines = Vec::new();
+
+              for line in body.lines() {
+                  let stripped = line.trim();
+                  if let Some((ch, len)) = fence_marker(stripped) {
+                      if !in_fence {
+                          in_fence = true;
+                          fence_char = ch;
+                          fence_len = len;
+                      } else if ch == fence_char && len >= fence_len && stripped.len() == len {
+                          in_fence = false;
+                      }
+                      continue;
+                  }
+                  if in_fence {
+                      continue;
+                  }
+                  if looks_like_author_harness(stripped) {
+                      raw_lines.push(stripped.to_string());
+                  }
+              }
+
+              if raw_lines.is_empty() {
+                  println!(
+                      "::error::PR body must include a standalone line 'Author-Harness: <{allowed_str}>' (no backticks, bullets, bold, or parenthetical suffixes; put model/env in Author-Model / Author-Env)."
+                  );
+                  process::exit(1);
+              }
+
+              let mut parsed = Vec::new();
+              for line in &raw_lines {
+                  match parse_strict(line) {
+                      Some(tok) if allowed.contains(&tok.as_str()) => parsed.push(tok),
+                      _ => {
+                          println!(
+                              "::error::Invalid Author-Harness declaration: '{line}'. Use exact canonical token 'Author-Harness: <{allowed_str}>' (no aliases like gemini-task/antigravity, no backticks/bullets/parentheticals)."
+                          );
+                          process::exit(1);
+                      }
+                  }
+              }
+
+              let unique: BTreeSet<&str> = parsed.iter().map(String::as_str).collect();
+              if unique.len() > 1 {
+                  let list: Vec<&str> = unique.into_iter().collect();
+                  println!("::error::Conflicting Author-Harness declarations found: {list:?}");
+                  process::exit(1);
+              }
+
+              println!("Verified Author-Harness: {}", parsed[0]);
+          }
+          RS
+          rustc --edition 2024 "$tmp_rs" -o "$tmp_bin"
+          "$tmp_bin"
