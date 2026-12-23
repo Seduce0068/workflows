@@ -305,3 +305,25 @@ jobs:
 ## サプライチェーン固定方針
 
 - 外部 Action はコミット SHA で固定し、`cargo-audit` や `betterleaks` のように実行時取得するツールもバージョンタグ（例: `cargo-audit@0.23.0`、`v1.10.1`）を明示固定する。
+
+## リポ種別ごとの最小プリセット（Tier A〜C）
+
+新規リポジトリや他社・他環境への導入時は、以下のコピペ用プリセット（`examples/presets/`）から段階的に採用できます。本番運用では `@v1` を 40 桁 commit SHA に固定してください。
+
+| ティア | リポ種別 | プリセット | 含まれるゲート |
+| --- | --- | --- | --- |
+| Tier A（最小） | ドキュメント・設定中心 | [`examples/presets/docs-only.yml`](examples/presets/docs-only.yml) | `secret-gates` + `lint-gates` |
+| Tier B（標準） | 公開テンプレート・共有基盤 | [`examples/presets/template-repo.yml`](examples/presets/template-repo.yml) | Tier A + `security-gates` + `pr-harness-guard` |
+| Tier C（フル） | Rust CLI / ライブラリ | [`examples/presets/rust-cli.yml`](examples/presets/rust-cli.yml) | Tier B + `rust-gates` (`audit: true`) |
+
+## CI 非依存のローカル等価コマンド対応表
+
+GitHub Actions 以外の CI（GitLab CI / Azure DevOps 等）やローカル検証（`pre-push` フック等）で同等のゲートを再現する場合の対応表です。
+
+| ワークフロー | ローカル等価コマンド例 |
+| --- | --- |
+| `rust-gates.yml` | `cargo fmt --all -- --check && cargo check --all-targets --locked && cargo test --all-targets --locked && cargo clippy --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks`（必要に応じて `cargo audit`） |
+| `secret-gates.yml` | `betterleaks git --no-banner --redact --exit-code 1 . && betterleaks dir --no-banner --redact --exit-code 1 .` |
+| `security-gates.yml` | `git diff` に対する PII / 内部ドメイン正規表現チェックおよび `git log --format='%ae'` の noreply メール確認 |
+| `lint-gates.yml` | `rumdl check .`（`.md`）、`bash -n` + `shellcheck -S warning`（`.sh`）、`python3 -m py_compile`（`.py`）、`node --check`（`.js`/`.mjs`）、`actionlint`（`.github/workflows/*.yml`） |
+| `pr-harness-guard.yml` | PR 本文に独立行 `Author-Harness: <harness>` があること、および作成ハーネス自身が承認・マージしないことのレビュー確認 |
