@@ -1,0 +1,22 @@
+# macOS arm64 ランナー逼迫による PR/push の 15 分待ち CANCELLED を避けるため、
+# gates-macos は手動実行（workflow_dispatch）および週次スケジュールのみに分離する。
+name: self-test-macos
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 19 * * 0"
+
+concurrency:
+  group: self-test-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates-macos:
+    uses: ./.github/workflows/rust-gates.yml
+    with:
+      runner: macos-latest
+      working_directory: fixtures/hello
