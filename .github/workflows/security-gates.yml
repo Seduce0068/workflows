@@ -141,7 +141,9 @@ jobs:
         run: |
           set -euo pipefail
           GENERIC='(/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|[a-zA-Z0-9._-]+\.ts\.net)'
-          ADDED="$(git log -p --unified=0 "$SPEC" | awk '
+          # --diff-merges=first-parent: マージコミットの差分（first parent 基準）も走査する。
+          # 付けないと git log -p はマージ差分を出力せず、evil merge で追加された PII を見逃す。
+          ADDED="$(git log -p --unified=0 --diff-merges=first-parent "$SPEC" | awk '
             /^commit / { c=$2; next }
             /^\+\+\+ b\// { f=substr($0,7); next }
             /^\+\+\+ / { next }
