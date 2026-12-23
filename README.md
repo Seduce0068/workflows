@@ -324,6 +324,6 @@ GitHub Actions 以外の CI（GitLab CI / Azure DevOps 等）やローカル検�
 | --- | --- |
 | `rust-gates.yml` | `cargo fmt --all -- --check && cargo check --all-targets --locked && cargo test --all-targets --locked && cargo clippy --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks`（必要に応じて `cargo audit`） |
 | `secret-gates.yml` | `betterleaks git --no-banner --redact --exit-code 1 . && betterleaks dir --no-banner --redact --exit-code 1 .` |
-| `security-gates.yml` | `git diff` に対する PII / 内部ドメイン正規表現チェックおよび `git log --format='%ae'` の noreply メール確認 |
+| `security-gates.yml` | `git diff` に対する PII / 内部ドメイン正規表現チェック・`betterleaks` 差分スキャン・画像 OCR 検査、および `git log --format='%H %ae %ce'` の author/committer noreply メール確認 |
 | `lint-gates.yml` | `rumdl check .`（`.md`）、`bash -n` + `shellcheck -S warning`（`.sh`）、`python3 -m py_compile`（`.py`）、`node --check`（`.js`/`.mjs`）、`actionlint`（`.github/workflows/*.yml`） |
 | `pr-harness-guard.yml` | PR 本文に独立行 `Author-Harness: <harness>` があること、および作成ハーネス自身が承認・マージしないことのレビュー確認 |

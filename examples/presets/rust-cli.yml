@@ -29,7 +29,8 @@ jobs:
     uses: Seduce0068/workflows/.github/workflows/security-gates.yml@v1
     with:
       mode: diff
-    secrets: inherit
+    secrets:
+      HYGIENE_PII_PATTERNS: ${{ secrets.HYGIENE_PII_PATTERNS }}
 
   lint:
     uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@v1
@@ -38,7 +39,4 @@ jobs:
 
   pr-harness-guard:
     if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      pull-requests: read
     uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@v1
