@@ -230,13 +230,16 @@ jobs:
           git -C "$repo" commit --quiet -m "allow clean and hygiene-allow"
           head_clean="$(git -C "$repo" rev-parse HEAD)"
 
-          extract_added() {
-            git -C "$repo" log -p --unified=0 "$1" | awk '
+          format_added() {
+            awk '
               /^commit / { c=$2; next }
               /^\+\+\+ b\// { f=substr($0,7); next }
               /^\+\+\+ / { next }
               /^\+/ { line=substr($0,2); if (line !~ /hygiene-allow:/) print c ":" f ":" line }
             '
+          }
+          extract_added() {
+            git -C "$repo" log -p --unified=0 --diff-merges=first-parent "$1" | format_added
           }
 
           added_clean="$(extract_added "${base_sha}..${head_clean}")"
@@ -272,6 +275,28 @@ jobs:
           grep -qx 'screenshot.PNG' <<< "$imgs_leak"
           grep -qx 'diagram.webp' <<< "$imgs_leak"
           echo "PASS: generic PII, secret PII patterns (including fail-closed invalid regex), and image artifact detection regression"
+
+          # 3e. evil merge（マージコミットのコンフリクト解消でのみ追加された PII）を検出する。
+          #     --diff-merges=first-parent が無いと git log -p はマージ差分を出力しない。
+          git -C "$repo" checkout --quiet -b side "$head_leak"
+          printf '%s\n' "side line" > "$repo/merge.txt"
+          git -C "$repo" add merge.txt
+          git -C "$repo" commit --quiet -m "side change"
+          git -C "$repo" checkout --quiet -
+          printf '%s\n' "main line" > "$repo/merge.txt"
+          git -C "$repo" add merge.txt
+          git -C "$repo" commit --quiet -m "main change"
+          main_sha="$(git -C "$repo" rev-parse HEAD)"
+          if git -C "$repo" merge --no-ff --no-edit side >/dev/null 2>&1; then exit 1; fi
+          printf '%s\n' "main line" "side line" "$p_home" > "$repo/merge.txt"
+          git -C "$repo" add merge.txt
+          git -C "$repo" commit --quiet -m "evil merge with pii"
+          merge_sha="$(git -C "$repo" rev-parse HEAD)"
+          merge_range="${main_sha}..${merge_sha}"
+          # 旧抽出（--diff-merges なし）ではマージ差分が落ちるため検出できないことを先に固定する
+          if grep -Eq "$GENERIC_PII_REGEX" <<< "$(git -C "$repo" log -p --unified=0 "$merge_range" | format_added)"; then exit 1; fi
+          grep -Eq "$GENERIC_PII_REGEX" <<< "$(extract_added "$merge_range")"
+          echo "PASS: evil merge PII is detected with --diff-merges=first-parent"
 
 
       - name: pr-harness-guard.yml の表記揺れ・競合・allow_bot 回帰テスト
