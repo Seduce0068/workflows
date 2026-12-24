@@ -79,6 +79,11 @@ on:
         required: false
         type: string
         default: ubuntu-26.04
+      environment:
+        description: "ジョブに付与する GitHub Environment 名（任意。未指定時は付与しない）"
+        required: false
+        type: string
+        default: ""
       timeout_minutes:
         description: "ジョブのタイムアウト（分）"
         required: false
@@ -104,6 +109,7 @@ jobs:
   lint-gates:
     if: inputs.mode == 'diff' || inputs.mode == 'full'
     runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       contents: read
