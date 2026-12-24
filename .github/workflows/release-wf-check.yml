@@ -6,15 +6,20 @@ on:
       - "wf-check-v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-and-release:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Build and test wf-check
         shell: bash
@@ -33,6 +38,12 @@ jobs:
           chmod +x "$out_bin"
           sha256sum "$out_bin" > "${out_bin}.sha256"
 
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/wf-check-v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: wf-check-x86_64-unknown-linux-gnu
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/wf-check-v')
         shell: bash
@@ -42,7 +53,10 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           gh release create "$tag" \
-            wf-check-x86_64-unknown-linux-gnu \
-            wf-check-x86_64-unknown-linux-gnu.sha256 \
+            --draft \
             --title "$tag" \
             --generate-notes
+          gh release upload "$tag" \
+            wf-check-x86_64-unknown-linux-gnu \
+            wf-check-x86_64-unknown-linux-gnu.sha256
+          gh release edit "$tag" --draft=false
