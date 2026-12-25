@@ -232,9 +232,21 @@ jobs:
             exit 1
           fi
 
-          # WORKDIR からリポジトリルート方向へ親を辿り、rust-toolchain(.toml) を検出する。
+          # WORKDIR がリポジトリ配下に収まっていることを検証する（親探索の境界保護）。
           repo_root="$(pwd -P)"
-          search_dir="$(cd "$WORKDIR" && pwd -P)"
+          if ! search_dir="$(cd -- "$WORKDIR" && pwd -P)"; then
+            echo "::error::working_directory に移動できません: ${WORKDIR}"
+            exit 1
+          fi
+          case "$search_dir" in
+            "$repo_root"|"$repo_root"/*) ;;
+            *)
+              echo "::error::working_directory (${WORKDIR}) がリポジトリルート配下ではありません"
+              exit 1
+              ;;
+          esac
+
+          # WORKDIR からリポジトリルート方向へ親を辿り、rust-toolchain(.toml) を検出する。
           tc_file=""
           while :; do
             if [ -f "${search_dir}/rust-toolchain.toml" ]; then
@@ -250,6 +262,76 @@ jobs:
             search_dir="$parent_dir"
           done
 
+          # rust-toolchain / rust-toolchain.toml から実効ツールチェーンを厳密に解析する。
+          # - TOML 形式（拡張子なしファイルも含む）の single/double quote channel に対応
+          # - [toolchain] path = ... は共有 RUSTUP_HOME 管理対象外のため fail-closed
+          # - 空/コメントのみ/解釈不能なファイルは fail-closed
+          parse_toolchain_file() {
+            local file="$1"
+            local raw_line line trimmed
+            local is_toml=0 in_toolchain=0 saw_nonempty=0
+            local channel="" has_path=0 legacy_first=""
+            [[ "$file" == *.toml ]] && is_toml=1
+
+            while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+              line="${raw_line%$'\r'}"
+              # 行頭・行末空白の除去
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              [ -z "$trimmed" ] && continue
+              [[ "$trimmed" == \#* ]] && continue
+              saw_nonempty=1
+
+              if [[ "$trimmed" =~ ^\[toolchain\]([[:space:]]*\#.*)?$ ]]; then
+                is_toml=1
+                in_toolchain=1
+                continue
+              elif [[ "$trimmed" =~ ^\[[^]]+\]([[:space:]]*\#.*)?$ ]]; then
+                is_toml=1
+                in_toolchain=0
+                continue
+              fi
+
+              if [ "$is_toml" -eq 1 ]; then
+                if [ "$in_toolchain" -eq 1 ]; then
+                  if [[ "$trimmed" =~ ^path[[:space:]]*= ]]; then
+                    has_path=1
+                    break
+                  elif [[ "$trimmed" =~ ^channel[[:space:]]*=[[:space:]]*\"([^\"]+)\"([[:space:]]*\#.*)?$ ]]; then
+                    channel="${BASH_REMATCH[1]}"
+                  elif [[ "$trimmed" =~ ^channel[[:space:]]*=[[:space:]]*\'([^\']+)\'([[:space:]]*\#.*)?$ ]]; then
+                    channel="${BASH_REMATCH[1]}"
+                  elif [[ "$trimmed" =~ ^channel[[:space:]]*= ]]; then
+                    echo "::error::${file} の channel 形式を解釈できません: ${trimmed}" >&2
+                    return 1
+                  fi
+                fi
+              else
+                if [ -z "$legacy_first" ]; then
+                  legacy_first="$trimmed"
+                fi
+              fi
+            done < "$file"
+
+            if [ "$has_path" -eq 1 ]; then
+              echo "::error::${file} の path 指定は共有 RUSTUP_HOME 運用ではサポートしていません" >&2
+              return 1
+            fi
+            if [ "$is_toml" -eq 1 ]; then
+              if [ -z "$channel" ]; then
+                echo "::error::${file} から [toolchain] channel を解決できませんでした" >&2
+                return 1
+              fi
+              printf '%s\n' "$channel"
+            else
+              if [ "$saw_nonempty" -eq 0 ] || [ -z "$legacy_first" ]; then
+                echo "::error::${file} が空またはコメントのみのためツールチェーンを解決できませんでした" >&2
+                return 1
+              fi
+              printf '%s\n' "$legacy_first"
+            fi
+          }
+
           # 共有 RUSTUP_HOME で並列ジョブ間の settings.toml 競合を避けるため、
           # rustup default は使わず $GITHUB_ENV の RUSTUP_TOOLCHAIN で指定する。
           # 既定値 (stable) かつリポジトリに rust-toolchain(.toml) がある場合は
@@ -258,18 +340,16 @@ jobs:
           should_export_env=1
           if [ "$RUST_TOOLCHAIN" = "stable" ] && [ -n "$tc_file" ]; then
             should_export_env=0
-            parsed_tc=""
-            if [[ "$tc_file" == *.toml ]]; then
-              parsed_tc="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tc_file" | head -n 1)"
-            else
-              parsed_tc="$(grep -v '^[[:space:]]*#' "$tc_file" | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '[:space:]')"
+            if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
+              echo "::warning::環境変数 RUSTUP_TOOLCHAIN (${RUSTUP_TOOLCHAIN}) が設定されているため、rust-toolchain ファイル (${tc_file}) より優先される可能性があります"
             fi
-            if [[ "$parsed_tc" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-              effective_tc="$parsed_tc"
-              echo "rust-toolchain file (${tc_file}) detected with default input 'stable'; resolving effective toolchain '${effective_tc}'"
-            else
-              echo "::warning::${tc_file} から channel を解釈できなかったため '${RUST_TOOLCHAIN}' を導入確認します"
+            parsed_tc="$(parse_toolchain_file "$tc_file")"
+            if ! [[ "$parsed_tc" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              echo "::error::${tc_file} から解決したツールチェーン名が不正です: ${parsed_tc}"
+              exit 1
             fi
+            effective_tc="$parsed_tc"
+            echo "rust-toolchain file (${tc_file}) detected with default input 'stable'; resolving effective toolchain '${effective_tc}'"
           fi
 
           install_or_verify_toolchain() {
@@ -295,7 +375,10 @@ jobs:
               (
                 exec 9>"$lock_file"
                 echo "self-hosted: acquiring rustup lock (${lock_file})"
-                flock -w 300 9
+                if ! flock -w 300 9; then
+                  echo "::error::rustup 導入ロック (${lock_file}) の取得に失敗またはタイムアウトしました（300 秒）"
+                  exit 1
+                fi
                 install_or_verify_toolchain "$effective_tc"
               )
             else
@@ -357,7 +440,10 @@ jobs:
               (
                 exec 9>"$lock_file"
                 echo "self-hosted: acquiring rustup lock (${lock_file})"
-                flock -w 300 9
+                if ! flock -w 300 9; then
+                  echo "::error::rustup 導入ロック (${lock_file}) の取得に失敗またはタイムアウトしました（300 秒）"
+                  exit 1
+                fi
                 install_or_verify_targets
               )
             else
