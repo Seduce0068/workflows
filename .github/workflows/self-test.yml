@@ -382,6 +382,155 @@ jobs:
           print("PASS: rust-gates .rs file size check regression")
           PY
 
+      - name: rust-gates.yml の共有 RUSTUP_HOME・flock・RUSTUP_TOOLCHAIN 回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, stat, subprocess, tempfile, yaml
+
+          data = yaml.safe_load(pathlib.Path(".github/workflows/rust-gates.yml").read_text(encoding="utf-8"))
+          steps = data["jobs"]["gates"]["steps"]
+          tc_script = next(s for s in steps if s.get("name") == "Rust ツールチェーン")["run"]
+          tgt_script = next(s for s in steps if s.get("name") == "追加ターゲット（wasm32 等）")["run"]
+
+          def make_executable(p: pathlib.Path, content: str):
+              p.write_text(content, encoding="utf-8")
+              p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+          with tempfile.TemporaryDirectory() as td:
+              root = pathlib.Path(td)
+              bin_with_flock = root / "bin_flock"
+              bin_no_flock = root / "bin_no_flock"
+              bin_with_flock.mkdir()
+              bin_no_flock.mkdir()
+
+              rustup_mock = """#!/usr/bin/env bash
+          set -euo pipefail
+          echo "rustup $*" >> "$MOCK_LOG"
+          case "${1:-}" in
+            toolchain)
+              if [ "${2:-}" = "list" ]; then
+                printf '%s\\n' "${MOCK_TOOLCHAINS:-}"
+              fi
+              ;;
+            component)
+              if [ "${2:-}" = "list" ]; then
+                printf '%s\\n' "${MOCK_COMPONENTS:-}"
+              fi
+              ;;
+            target)
+              if [ "${2:-}" = "list" ]; then
+                printf '%s\\n' "${MOCK_TARGETS:-}"
+              fi
+              ;;
+          esac
+          """
+              flock_mock = """#!/usr/bin/env bash
+          set -euo pipefail
+          echo "flock $*" >> "$MOCK_LOG"
+          """
+              make_executable(bin_with_flock / "rustup", rustup_mock)
+              make_executable(bin_with_flock / "flock", flock_mock)
+              make_executable(bin_no_flock / "rustup", rustup_mock)
+
+              # Symlink minimal standard utilities for bin_no_flock so `command -v flock` fails cleanly.
+              for cmd in bash mkdir dirname grep sed head tr cat pwd env; do
+                  for d in /usr/bin /bin; do
+                      cand = pathlib.Path(d) / cmd
+                      if cand.exists():
+                          target = bin_no_flock / cmd
+                          if not target.exists():
+                              target.symlink_to(cand)
+                          break
+
+              def run_tc(repo_dir, workdir, tc_input, runner_env, preinstalled=False, with_flock=True):
+                  log_file = repo_dir / "mock.log"
+                  env_file = repo_dir / "github.env"
+                  rustup_home = repo_dir / "rustup_home"
+                  log_file.write_text("", encoding="utf-8")
+                  env_file.write_text("", encoding="utf-8")
+                  env = os.environ.copy()
+                  env["MOCK_LOG"] = str(log_file)
+                  env["GITHUB_ENV"] = str(env_file)
+                  env["RUSTUP_HOME"] = str(rustup_home)
+                  env["RUST_TOOLCHAIN"] = tc_input
+                  env["RUNNER_ENV"] = runner_env
+                  env["WORKDIR"] = workdir
+                  if preinstalled:
+                      env["MOCK_TOOLCHAINS"] = f"{tc_input}-x86_64-unknown-linux-gnu (default)"
+                      env["MOCK_COMPONENTS"] = "rustfmt-x86_64-unknown-linux-gnu\nclippy-x86_64-unknown-linux-gnu"
+                  else:
+                      env["MOCK_TOOLCHAINS"] = ""
+                      env["MOCK_COMPONENTS"] = ""
+                  if with_flock:
+                      env["PATH"] = f"{bin_with_flock}:{os.environ['PATH']}"
+                  else:
+                      env["PATH"] = str(bin_no_flock)
+                  res = subprocess.run(["bash", "-c", tc_script], cwd=repo_dir, env=env, capture_output=True, text=True)
+                  return res, log_file.read_text(encoding="utf-8"), env_file.read_text(encoding="utf-8")
+
+              # (a) stable + parent dir rust-toolchain.toml -> resolves 1.95.0, does NOT export RUSTUP_TOOLCHAIN, uses flock
+              repo_a = root / "repo_a"
+              (repo_a / "crates" / "app").mkdir(parents=True)
+              (repo_a / "crates" / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.95.0"\n', encoding="utf-8")
+              res, log, gh_env = run_tc(repo_a, "crates/app", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res.returncode == 0, res.stdout + res.stderr
+              assert "RUSTUP_TOOLCHAIN=" not in gh_env, gh_env
+              assert "EFFECTIVE_RUST_TOOLCHAIN=1.95.0\n" in gh_env, gh_env
+              assert "flock -w 300 9" in log, log
+              assert "rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy" in log, log
+
+              # (b) stable + no toolchain file -> exports RUSTUP_TOOLCHAIN=stable
+              repo_b = root / "repo_b"
+              repo_b.mkdir()
+              res, log, gh_env = run_tc(repo_b, ".", "stable", "github-hosted", preinstalled=False, with_flock=True)
+              assert res.returncode == 0, res.stdout + res.stderr
+              assert "RUSTUP_TOOLCHAIN=stable\n" in gh_env, gh_env
+              assert "flock " not in log, log
+
+              # (c) non-default input 1.95.0 + rust-toolchain.toml (1.88.0) -> input wins, exports RUSTUP_TOOLCHAIN=1.95.0
+              repo_c = root / "repo_c"
+              repo_c.mkdir()
+              (repo_c / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.88.0"\n', encoding="utf-8")
+              res, log, gh_env = run_tc(repo_c, ".", "1.95.0", "self-hosted", preinstalled=True, with_flock=True)
+              assert res.returncode == 0, res.stdout + res.stderr
+              assert "RUSTUP_TOOLCHAIN=1.95.0\n" in gh_env, gh_env
+              assert "flock -w 300 9" in log, log
+              assert "rustup toolchain install" not in log, log
+
+              # (d) self-hosted without flock -> emits ::warning:: and still installs
+              repo_d = root / "repo_d"
+              repo_d.mkdir()
+              res, log, gh_env = run_tc(repo_d, ".", "stable", "self-hosted", preinstalled=False, with_flock=False)
+              assert res.returncode == 0, res.stdout + res.stderr
+              assert "::warning::flock" in res.stdout, res.stdout
+              assert "rustup toolchain install stable" in log, log
+
+              # (e) wasm_targets step: passes --toolchain explicitly, uses flock, and skips installed target
+              repo_e = root / "repo_e"
+              repo_e.mkdir()
+              log_e = repo_e / "mock.log"
+              log_e.write_text("", encoding="utf-8")
+              env_e = os.environ.copy()
+              env_e["MOCK_LOG"] = str(log_e)
+              env_e["RUSTUP_HOME"] = str(repo_e / "rustup_home")
+              env_e["TARGETS"] = "wasm32-unknown-unknown,aarch64-unknown-linux-gnu"
+              env_e["RUNNER_ENV"] = "self-hosted"
+              env_e["EFFECTIVE_RUST_TOOLCHAIN"] = "1.95.0"
+              env_e["MOCK_TARGETS"] = "wasm32-unknown-unknown"
+              env_e["PATH"] = f"{bin_with_flock}:{os.environ['PATH']}"
+              res_e = subprocess.run(["bash", "-c", tgt_script], cwd=repo_e, env=env_e, capture_output=True, text=True)
+              assert res_e.returncode == 0, res_e.stdout + res_e.stderr
+              log_e_txt = log_e.read_text(encoding="utf-8")
+              assert "flock -w 300 9" in log_e_txt, log_e_txt
+              assert "rustup target list --toolchain 1.95.0 --installed" in log_e_txt, log_e_txt
+              assert "rustup target add --toolchain 1.95.0 aarch64-unknown-linux-gnu" in log_e_txt, log_e_txt
+              assert "rustup target add --toolchain 1.95.0 wasm32-unknown-unknown" not in log_e_txt, log_e_txt
+
+          print("PASS: rust-gates shared RUSTUP_HOME / flock / RUSTUP_TOOLCHAIN regression")
+          PY
+
       - name: security-gates.yml の設定ファイル構文・SHA ピン検証回帰テスト
         shell: bash
         run: |

@@ -231,34 +231,84 @@ jobs:
             echo 'invalid rust_toolchain value' >&2
             exit 1
           fi
-          # self-hosted ランナーに指定ツールチェーンと rustfmt / clippy が導入済みなら
-          # static.rust-lang.org への通信を避けてそのまま利用する。
-          # 共有 RUSTUP_HOME での同時インストール競合を防ぐため、self-hosted 時は flock で直列化する。
-          tc_escaped="${RUST_TOOLCHAIN//./\\.}"
-          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
-          if [ "$RUNNER_ENV" = "self-hosted" ] \
-            && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
-            && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^rustfmt' \
-            && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^clippy'; then
-            echo "self-hosted: using preinstalled toolchain ${RUST_TOOLCHAIN}"
-          elif [ "$RUNNER_ENV" = "self-hosted" ] && command -v flock >/dev/null 2>&1; then
-            mkdir -p "$(dirname "$lock_file")"
-            flock "$lock_file" rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-              --component rustfmt --component clippy
-          else
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-              --component rustfmt --component clippy
-          fi
+
+          # WORKDIR からリポジトリルート方向へ親を辿り、rust-toolchain(.toml) を検出する。
+          repo_root="$(pwd -P)"
+          search_dir="$(cd "$WORKDIR" && pwd -P)"
+          tc_file=""
+          while :; do
+            if [ -f "${search_dir}/rust-toolchain.toml" ]; then
+              tc_file="${search_dir}/rust-toolchain.toml"
+              break
+            elif [ -f "${search_dir}/rust-toolchain" ]; then
+              tc_file="${search_dir}/rust-toolchain"
+              break
+            fi
+            [ "$search_dir" = "$repo_root" ] && break
+            parent_dir="$(dirname "$search_dir")"
+            [ "$parent_dir" = "$search_dir" ] && break
+            search_dir="$parent_dir"
+          done
+
           # 共有 RUSTUP_HOME で並列ジョブ間の settings.toml 競合を避けるため、
           # rustup default は使わず $GITHUB_ENV の RUSTUP_TOOLCHAIN で指定する。
           # 既定値 (stable) かつリポジトリに rust-toolchain(.toml) がある場合は
-          # リポジトリ側の指定を優先するため上書きしない。
-          if [ "$RUST_TOOLCHAIN" != "stable" ] \
-            || { [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] \
-              && [ ! -f "${WORKDIR}/rust-toolchain.toml" ] && [ ! -f "${WORKDIR}/rust-toolchain" ]; }; then
-            printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+          # リポジトリ側の指定を優先し、その実効ツールチェーンをロック下で導入・検証する。
+          effective_tc="$RUST_TOOLCHAIN"
+          should_export_env=1
+          if [ "$RUST_TOOLCHAIN" = "stable" ] && [ -n "$tc_file" ]; then
+            should_export_env=0
+            parsed_tc=""
+            if [[ "$tc_file" == *.toml ]]; then
+              parsed_tc="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tc_file" | head -n 1)"
+            else
+              parsed_tc="$(grep -v '^[[:space:]]*#' "$tc_file" | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '[:space:]')"
+            fi
+            if [[ "$parsed_tc" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              effective_tc="$parsed_tc"
+              echo "rust-toolchain file (${tc_file}) detected with default input 'stable'; resolving effective toolchain '${effective_tc}'"
+            else
+              echo "::warning::${tc_file} から channel を解釈できなかったため '${RUST_TOOLCHAIN}' を導入確認します"
+            fi
+          fi
+
+          install_or_verify_toolchain() {
+            local tc="$1"
+            local tc_escaped="${tc//./\\.}"
+            if [ "$RUNNER_ENV" = "self-hosted" ] \
+              && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
+              && rustup component list --toolchain "$tc" --installed | grep -q '^rustfmt' \
+              && rustup component list --toolchain "$tc" --installed | grep -q '^clippy'; then
+              echo "self-hosted: using preinstalled toolchain ${tc}"
+            else
+              rustup toolchain install "$tc" --profile minimal \
+                --component rustfmt --component clippy
+            fi
+          }
+
+          # self-hosted 共有 RUSTUP_HOME での判定〜導入間の TOCTOU および同時書き込み競合を防ぐため、
+          # 判定と導入を同一の flock（最大待機 300 秒）内で直列化する。
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          if [ "$RUNNER_ENV" = "self-hosted" ]; then
+            if command -v flock >/dev/null 2>&1; then
+              mkdir -p "$(dirname "$lock_file")"
+              (
+                exec 9>"$lock_file"
+                echo "self-hosted: acquiring rustup lock (${lock_file})"
+                flock -w 300 9
+                install_or_verify_toolchain "$effective_tc"
+              )
+            else
+              echo "::warning::flock が見つからないため self-hosted の rustup 導入をロックなしで実行します"
+              install_or_verify_toolchain "$effective_tc"
+            fi
           else
-            echo "rust-toolchain(.toml) detected with default input 'stable'; deferring to repo toolchain file"
+            install_or_verify_toolchain "$effective_tc"
+          fi
+
+          printf 'EFFECTIVE_RUST_TOOLCHAIN=%s\n' "$effective_tc" >> "$GITHUB_ENV"
+          if [ "$should_export_env" -eq 1 ]; then
+            printf 'RUSTUP_TOOLCHAIN=%s\n' "$effective_tc" >> "$GITHUB_ENV"
           fi
 
       - name: 追加ターゲット（wasm32 等）
@@ -270,12 +320,13 @@ jobs:
           RUNNER_ENV: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          target_tc="${RUSTUP_TOOLCHAIN:-${EFFECTIVE_RUST_TOOLCHAIN:-}}"
           tc_args=()
-          if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
-            tc_args=(--toolchain "$RUSTUP_TOOLCHAIN")
+          if [ -n "$target_tc" ]; then
+            tc_args=(--toolchain "$target_tc")
           fi
           IFS=',' read -r -a targets <<< "$TARGETS"
+          validated_targets=()
           for target in ${targets[@]+"${targets[@]}"}; do
             target="${target#"${target%%[![:space:]]*}"}"
             target="${target%"${target##*[![:space:]]}"}"
@@ -284,16 +335,38 @@ jobs:
               echo "::error::wasm_targets に不正なターゲットがあります: $target"
               exit 1
             fi
-            if [ "$RUNNER_ENV" = "self-hosted" ] \
-              && rustup target list ${tc_args[@]+"${tc_args[@]}"} --installed | grep -qx "$target"; then
-              echo "self-hosted: target ${target} already installed"
-            elif [ "$RUNNER_ENV" = "self-hosted" ] && command -v flock >/dev/null 2>&1; then
-              mkdir -p "$(dirname "$lock_file")"
-              flock "$lock_file" rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
-            else
-              rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
-            fi
+            validated_targets+=("$target")
           done
+          [ ${#validated_targets[@]} -eq 0 ] && exit 0
+
+          install_or_verify_targets() {
+            for target in "${validated_targets[@]}"; do
+              if [ "$RUNNER_ENV" = "self-hosted" ] \
+                && rustup target list ${tc_args[@]+"${tc_args[@]}"} --installed | grep -qx "$target"; then
+                echo "self-hosted: target ${target} already installed"
+              else
+                rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
+              fi
+            done
+          }
+
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          if [ "$RUNNER_ENV" = "self-hosted" ]; then
+            if command -v flock >/dev/null 2>&1; then
+              mkdir -p "$(dirname "$lock_file")"
+              (
+                exec 9>"$lock_file"
+                echo "self-hosted: acquiring rustup lock (${lock_file})"
+                flock -w 300 9
+                install_or_verify_targets
+              )
+            else
+              echo "::warning::flock が見つからないため self-hosted の rustup target add をロックなしで実行します"
+              install_or_verify_targets
+            fi
+          else
+            install_or_verify_targets
+          fi
 
       # self-hosted ランナーではローカルディスク上に target/ がそのまま残る一方、
       # リモートキャッシュの圧縮・アップロードが大型ワークスペースで長時間滞留するため、
