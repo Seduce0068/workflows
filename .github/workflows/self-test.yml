@@ -436,7 +436,7 @@ jobs:
 
               # Symlink minimal standard utilities for bin_no_flock so `command -v flock` fails cleanly.
               for cmd in ["bash", "mkdir", "dirname", "grep", "sed", "head", "tr", "cat", "pwd", "env"]:
-                  for d in /usr/bin /bin; do
+                  for d in ["/usr/bin", "/bin"]:
                       cand = pathlib.Path(d) / cmd
                       if cand.exists():
                           target = bin_no_flock / cmd
