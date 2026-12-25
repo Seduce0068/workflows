@@ -1,0 +1,139 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Seduce0068 全リポジトリ共通 Renovate プリセット（最新 stable 追従 + SHA ピン留め維持）",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits",
+    ":dependencyDashboard"
+  ],
+  "timezone": "Asia/Tokyo",
+  "minimumReleaseAge": "3 days",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 4,
+  "platformAutomerge": true,
+  "prFooter": "\n\nAuthor-Harness: bot",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "automerge": true
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "minimumReleaseAge": "0 days",
+    "labels": ["security"]
+  },
+  "pre-commit": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "workflows 入力・CI 内の Rust ツールチェーン固定（rust_toolchain / dtolnay/rust-toolchain / rustup）を追従",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "rust_toolchain:\\s*[\"']?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']?",
+        "dtolnay/rust-toolchain[^\\n]*\\n[\\s\\S]{0,120}?toolchain:\\s*[\"']?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']?",
+        "rustup\\s+(?:toolchain\\s+install|default)\\s+(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)"
+      ],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version",
+      "versioningTemplate": "rust-release-channel"
+    },
+    {
+      "customType": "regex",
+      "description": "lint-gates.yml 等の rumdl_version を GitHub Releases に追従",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "rumdl_version:[\\s\\S]{0,160}?default:\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?",
+        "rumdl_version:\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?"
+      ],
+      "depNameTemplate": "rvben/rumdl",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "lint-gates.yml 等の actionlint_version を GitHub Releases に追従",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "actionlint_version:[\\s\\S]{0,160}?default:\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?",
+        "actionlint_version:\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?"
+      ],
+      "depNameTemplate": "rhysd/actionlint",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "secret-gates.yml・各リポ ci.yml の betterleaks バージョンを GitHub Releases に追従",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "betterleaks_version:[\\s\\S]{0,160}?default:\\s*[\"']?v(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?",
+        "betterleaks_version[:=]\\s*[\"']?v(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?",
+        "BETTERLEAKS_VERSION=[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"
+      ],
+      "depNameTemplate": "betterleaks/betterleaks",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "fsl-verify.yml 内の fslc（GitLab Generic Package）を GitLab Releases に追従",
+      "managerFilePatterns": ["/^\\.github/workflows/fsl-verify\\.ya?ml$/"],
+      "matchStrings": [
+        "packages/generic/fslc/(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "fsl-lang/fsl",
+      "datasourceTemplate": "gitlab-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "プレリリースを除外し最新 stable のみを採用",
+      "matchPackageNames": ["/.*/"],
+      "ignoreUnstable": true
+    },
+    {
+      "description": "GitHub Actions（Seduce0068/workflows 含む）の digest/patch/minor を自動マージ",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "groupName": "github-actions (non-major)",
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Cargo 依存の patch/minor 更新をグループ化して自動マージ",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "cargo dependencies (non-major)",
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Rust ツールチェーン（rust-toolchain.toml / workflow 内固定）の patch/minor を最新 stable へ追従",
+      "matchDatasources": ["rust-version"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "rust toolchain",
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "CI CLI ツール（rumdl/actionlint/betterleaks/fslc + pre-commit betterleaks）の patch/minor を自動マージ",
+      "matchPackageNames": [
+        "rvben/rumdl",
+        "rhysd/actionlint",
+        "betterleaks/betterleaks",
+        "https://github.com/betterleaks/betterleaks",
+        "fsl-lang/fsl"
+      ],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "ci cli tools",
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "major 更新は必ず手動またはクロスハーネスレビューを要求",
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ]
+}
