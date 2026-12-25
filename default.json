@@ -29,15 +29,16 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "workflows 入力・CI 内の Rust ツールチェーン固定（rust_toolchain / toolchain / rustup）を追従",
+      "description": "workflows 入力・CI 内の Rust ツールチェーン固定（rust_toolchain / dtolnay/rust-toolchain / rustup）を追従",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "(?:rust_toolchain|toolchain):\\s*[\"']?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']?",
+        "rust_toolchain:\\s*[\"']?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']?",
+        "dtolnay/rust-toolchain[^\\n]*\\n[\\s\\S]{0,120}?toolchain:\\s*[\"']?(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']?",
         "rustup\\s+(?:toolchain\\s+install|default)\\s+(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)"
       ],
       "depNameTemplate": "rust",
       "datasourceTemplate": "rust-version",
-      "versioningTemplate": "semver"
+      "versioningTemplate": "rust-release-channel"
     },
     {
       "customType": "regex",
@@ -66,8 +67,8 @@
       "description": "secret-gates.yml・各リポ ci.yml の betterleaks バージョンを GitHub Releases に追従",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": [
-        "betterleaks_version:[\\s\\S]{0,160}?default:\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?",
-        "betterleaks_version[:=]\\s*[\"']?(?<currentValue>v\\d+\\.\\d+\\.\\d+)[\"']?",
+        "betterleaks_version:[\\s\\S]{0,160}?default:\\s*[\"']?v(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?",
+        "betterleaks_version[:=]\\s*[\"']?v(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?",
         "BETTERLEAKS_VERSION=[\"']?(?<currentValue>\\d+\\.\\d+\\.\\d+)[\"']?"
       ],
       "depNameTemplate": "betterleaks/betterleaks",
@@ -108,8 +109,9 @@
       "automergeType": "pr"
     },
     {
-      "description": "Rust ツールチェーン（rust-toolchain.toml / workflow 内固定）を最新 stable へ追従",
+      "description": "Rust ツールチェーン（rust-toolchain.toml / workflow 内固定）の patch/minor を最新 stable へ追従",
       "matchDatasources": ["rust-version"],
+      "matchUpdateTypes": ["patch", "minor"],
       "groupName": "rust toolchain",
       "automerge": true,
       "automergeType": "pr"
