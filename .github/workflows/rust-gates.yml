@@ -223,6 +223,7 @@ jobs:
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           RUNNER_ENV: ${{ runner.environment }}
+          WORKDIR: ${{ inputs.working_directory }}
         run: |
           set -euo pipefail
           # 二重防御: 冒頭の検証に加え、利用直前に再確認する。
@@ -232,26 +233,48 @@ jobs:
           fi
           # self-hosted ランナーに指定ツールチェーンと rustfmt / clippy が導入済みなら
           # static.rust-lang.org への通信を避けてそのまま利用する。
+          # 共有 RUSTUP_HOME での同時インストール競合を防ぐため、self-hosted 時は flock で直列化する。
           tc_escaped="${RUST_TOOLCHAIN//./\\.}"
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
           if [ "$RUNNER_ENV" = "self-hosted" ] \
             && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
             && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^rustfmt' \
             && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^clippy'; then
             echo "self-hosted: using preinstalled toolchain ${RUST_TOOLCHAIN}"
+          elif [ "$RUNNER_ENV" = "self-hosted" ] && command -v flock >/dev/null 2>&1; then
+            mkdir -p "$(dirname "$lock_file")"
+            flock "$lock_file" rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+              --component rustfmt --component clippy
           else
             rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
               --component rustfmt --component clippy
           fi
-          rustup default "$RUST_TOOLCHAIN"
+          # 共有 RUSTUP_HOME で並列ジョブ間の settings.toml 競合を避けるため、
+          # rustup default は使わず $GITHUB_ENV の RUSTUP_TOOLCHAIN で指定する。
+          # 既定値 (stable) かつリポジトリに rust-toolchain(.toml) がある場合は
+          # リポジトリ側の指定を優先するため上書きしない。
+          if [ "$RUST_TOOLCHAIN" != "stable" ] \
+            || { [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] \
+              && [ ! -f "${WORKDIR}/rust-toolchain.toml" ] && [ ! -f "${WORKDIR}/rust-toolchain" ]; }; then
+            printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+          else
+            echo "rust-toolchain(.toml) detected with default input 'stable'; deferring to repo toolchain file"
+          fi
 
       - name: 追加ターゲット（wasm32 等）
         if: inputs.wasm_targets != ''
         shell: bash
+        working-directory: ${{ inputs.working_directory }}
         env:
           TARGETS: ${{ env.SANITIZED_WASM_TARGETS }}
           RUNNER_ENV: ${{ runner.environment }}
         run: |
           set -euo pipefail
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          tc_args=()
+          if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
+            tc_args=(--toolchain "$RUSTUP_TOOLCHAIN")
+          fi
           IFS=',' read -r -a targets <<< "$TARGETS"
           for target in ${targets[@]+"${targets[@]}"}; do
             target="${target#"${target%%[![:space:]]*}"}"
@@ -262,10 +285,13 @@ jobs:
               exit 1
             fi
             if [ "$RUNNER_ENV" = "self-hosted" ] \
-              && rustup target list --installed | grep -qx "$target"; then
+              && rustup target list ${tc_args[@]+"${tc_args[@]}"} --installed | grep -qx "$target"; then
               echo "self-hosted: target ${target} already installed"
+            elif [ "$RUNNER_ENV" = "self-hosted" ] && command -v flock >/dev/null 2>&1; then
+              mkdir -p "$(dirname "$lock_file")"
+              flock "$lock_file" rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
             else
-              rustup target add "$target"
+              rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
             fi
           done
 
