@@ -653,13 +653,14 @@ jobs:
               repo_o2 = root / "repo_o2"
               repo_o2.mkdir()
               (repo_o2 / "rust-toolchain.toml").write_text('[toolchain]\ncomponents = ["rustfmt"]\n', encoding="utf-8")
-              res_o2, _, gh_env_o2 = run_tc(repo_o2, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
-              assert res_o2.returncode == 0, res_o2.stdout + res_o2.stderr
-              assert "EFFECTIVE_RUST_TOOLCHAIN=stable\n" in gh_env_o2, gh_env_o2
+              res_o2, log_o2, _ = run_tc(repo_o2, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res_o2.returncode != 0, res_o2.stdout + res_o2.stderr
+              assert "channel が指定されていません" in res_o2.stdout + res_o2.stderr, res_o2.stdout + res_o2.stderr
+              assert "rustup toolchain install" not in log_o2
 
               # (p) env_vars rejects reserved keys RUSTUP_HOME and RUSTUP_TOOLCHAIN
               env_step = next(s for s in steps if s.get("name") == "環境変数（追加）")["run"]
-              for reserved in ("RUSTUP_HOME=/tmp/x", "RUSTUP_TOOLCHAIN=nightly"):
+              for reserved in ("RUSTUP_HOME=/tmp/x", "RUSTUP_TOOLCHAIN=nightly", "rustup_toolchain=nightly"):
                   env_p = os.environ.copy()
                   env_p["ENV_VARS"] = reserved
                   env_p["GITHUB_ENV"] = str(root / "env_p")

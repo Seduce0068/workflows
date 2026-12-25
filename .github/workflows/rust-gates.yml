@@ -147,10 +147,19 @@ jobs:
           fi
           SANITIZED_WASM_TARGETS=$(IFS=','; echo "${wasm_targets[*]-}")
           while IFS= read -r line; do
-            if [[ -n "$line" && ! "$line" =~ $env_line_re ]]; then
+            [ -z "$line" ] && continue
+            if [[ ! "$line" =~ $env_line_re ]]; then
               echo "::error::env_vars の行が KEY=VALUE 形式または許可文字の範囲外です: $line"
               exit 1
             fi
+            key="${line%%=*}"
+            key_upper="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+            case "$key_upper" in
+              RUSTUP_HOME|RUSTUP_TOOLCHAIN)
+                echo "::error::env_vars で予約キー ${key} は指定できません（rust_toolchain 入力またはランナー環境設定を使用してください）"
+                exit 1
+                ;;
+            esac
           done <<< "$ENV_VARS"
           if [ -n "$SANITIZED_WASM_TARGETS" ] && ! [[ "$SANITIZED_WASM_TARGETS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]; then
             echo "::error::wasm_targets の形式が不正です: $WASM_TARGETS"
@@ -278,14 +287,24 @@ jobs:
           done
 
           if [ -n "$tc_file" ]; then
-            tc_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$tc_file")"
-            case "$tc_real" in
-              "$repo_root"/*) ;;
-              *)
-                echo "::error::${tc_file} の実体がリポジトリルート配下ではありません"
-                exit 1
-                ;;
-            esac
+            if ! python3 - "$tc_file" <<'PY'
+          import os, pathlib, sys
+
+          tc_arg = sys.argv[1]
+          repo_real = pathlib.Path(os.path.realpath(os.getcwd()))
+          tc_real = pathlib.Path(os.path.realpath(tc_arg))
+          try:
+              rel = tc_real.relative_to(repo_real)
+          except ValueError:
+              print(f"::error::{tc_arg} の実体がリポジトリルート配下ではありません", file=sys.stderr)
+              sys.exit(1)
+          if str(rel) in ("", "."):
+              print(f"::error::{tc_arg} の実体が不正です", file=sys.stderr)
+              sys.exit(1)
+          PY
+            then
+              exit 1
+            fi
           fi
 
           # rust-toolchain / rust-toolchain.toml から実効ツールチェーンを厳密に解析する。
@@ -296,7 +315,15 @@ jobs:
           parse_toolchain_file() {
             local file="$1"
             python3 - "$file" <<'PY'
-          import pathlib, sys, tomllib
+          import pathlib, sys
+
+          try:
+              import tomllib
+          except ImportError:
+              try:
+                  import tomli as tomllib
+              except ImportError:
+                  tomllib = None
 
           path = pathlib.Path(sys.argv[1])
           is_toml_ext = path.name.endswith(".toml")
@@ -315,6 +342,12 @@ jobs:
 
           looks_toml = is_toml_ext or nonempty[0].startswith("[") or "=" in nonempty[0]
           if looks_toml:
+              if tomllib is None:
+                  print(
+                      f"::error::{path} の解析には Python 3.11+（tomllib）または tomli が必要です",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
               try:
                   doc = tomllib.loads(text)
               except tomllib.TOMLDecodeError:
@@ -332,8 +365,11 @@ jobs:
                   sys.exit(1)
               channel = tc.get("channel")
               if channel is None:
-                  print("stable")
-                  sys.exit(0)
+                  print(
+                      f"::error::{path} の [toolchain] に channel が指定されていません（共有 RUSTUP_HOME 運用では channel 明示または rust_toolchain 入力が必要です）",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
               if not isinstance(channel, str) or not channel.strip():
                   print(f"::error::{path} の channel 形式を解釈できません", file=sys.stderr)
                   sys.exit(1)
@@ -491,7 +527,8 @@ jobs:
               exit 1
             fi
             key="${line%%=*}"
-            case "$key" in
+            key_upper="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+            case "$key_upper" in
               RUSTUP_HOME|RUSTUP_TOOLCHAIN)
                 echo "::error::env_vars で予約キー ${key} は指定できません（rust_toolchain 入力またはランナー環境設定を使用してください）" >&2
                 exit 1
