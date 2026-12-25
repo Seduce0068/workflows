@@ -51,7 +51,7 @@ jobs:
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
 | `apt_packages` | string | `""` | apt で追加導入するパッケージ（空白・改行区切り） |
-| `rust_toolchain` | string | `stable` | rustup のツールチェーン名 |
+| `rust_toolchain` | string | `stable` | rustup のツールチェーン名（非既定指定は入力優先、既定 `stable` は `rust-toolchain(.toml)` 優先） |
 | `wasm_targets` | string | `""` | `rustup target add` する対象（カンマ区切り） |
 | `extra_gates` | string | `""` | 固定ゲートの後に実行する追加コマンド |
 | `clippy_args` | string | `""` | clippy の `-D warnings` に追記する引数 |
@@ -97,6 +97,8 @@ jobs:
   `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_PROFILE_TEST_DEBUG=0`・
   `CARGO_INCREMENTAL=0` を渡す。
 - 秘密情報は渡さない（`secrets` は使わず、入力は `with` のみ）。
+- ツールチェーン指定は共有 `RUSTUP_HOME` での並列ジョブ競合を防ぐため `rustup default` を使用せず `$GITHUB_ENV` の `RUSTUP_TOOLCHAIN` で行う。優先順位は「`rust_toolchain` に既定の `stable` 以外を明示した場合は入力優先、既定 `stable` のままリポジトリ（`working_directory` からリポジトリルートまで親方向へ探索。リポジトリ外は失敗）に `rust-toolchain(.toml)` がある場合はファイル優先（その実効ツールチェーンを自動解決して導入確認）」となる。
+- `self-hosted` ランナーでは、ツールチェーンおよび `wasm_targets` の導入判定〜追加を `${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock` 上の `flock -w 300` で直列化する（`util-linux` の `flock` が無い環境では `::warning::` を出力して非ロック実行）。共有 `RUSTUP_HOME` は runner / systemd ユニットで設定し、`RUSTUP_TOOLCHAIN` は`rust-toolchain(.toml)` との競合（不一致時は fail-closed）を避けるため runner 側で固定せず`rust_toolchain` 入力で指定する。`env_vars` での `RUSTUP_HOME` / `RUSTUP_TOOLCHAIN` 指定は禁止（大文字小文字を問わず入力検証段階で fail-closed）。`rust-toolchain(.toml)` の TOML 解析には Python 3.11+（`tomllib`）または `tomli` が必要で、`[toolchain]` で `channel` を省略したファイルも fail-closed となる。
 
 ## secret-gates.yml
 

@@ -147,10 +147,19 @@ jobs:
           fi
           SANITIZED_WASM_TARGETS=$(IFS=','; echo "${wasm_targets[*]-}")
           while IFS= read -r line; do
-            if [[ -n "$line" && ! "$line" =~ $env_line_re ]]; then
+            [ -z "$line" ] && continue
+            if [[ ! "$line" =~ $env_line_re ]]; then
               echo "::error::env_vars の行が KEY=VALUE 形式または許可文字の範囲外です: $line"
               exit 1
             fi
+            key="${line%%=*}"
+            key_upper="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+            case "$key_upper" in
+              RUSTUP_HOME|RUSTUP_TOOLCHAIN)
+                echo "::error::env_vars で予約キー ${key} は指定できません（rust_toolchain 入力またはランナー環境設定を使用してください）"
+                exit 1
+                ;;
+            esac
           done <<< "$ENV_VARS"
           if [ -n "$SANITIZED_WASM_TARGETS" ] && ! [[ "$SANITIZED_WASM_TARGETS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]]; then
             echo "::error::wasm_targets の形式が不正です: $WASM_TARGETS"
@@ -223,6 +232,7 @@ jobs:
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           RUNNER_ENV: ${{ runner.environment }}
+          WORKDIR: ${{ inputs.working_directory }}
         run: |
           set -euo pipefail
           # 二重防御: 冒頭の検証に加え、利用直前に再確認する。
@@ -230,29 +240,224 @@ jobs:
             echo 'invalid rust_toolchain value' >&2
             exit 1
           fi
-          # self-hosted ランナーに指定ツールチェーンと rustfmt / clippy が導入済みなら
-          # static.rust-lang.org への通信を避けてそのまま利用する。
-          tc_escaped="${RUST_TOOLCHAIN//./\\.}"
-          if [ "$RUNNER_ENV" = "self-hosted" ] \
-            && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
-            && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^rustfmt' \
-            && rustup component list --toolchain "$RUST_TOOLCHAIN" --installed | grep -q '^clippy'; then
-            echo "self-hosted: using preinstalled toolchain ${RUST_TOOLCHAIN}"
-          else
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
-              --component rustfmt --component clippy
+
+          # WORKDIR がリポジトリ配下に収まっていることを検証する（親探索の境界保護）。
+          repo_root="$(pwd -P)"
+          if ! search_dir="$(cd -- "$WORKDIR" && pwd -P)"; then
+            echo "::error::working_directory に移動できません: ${WORKDIR}"
+            exit 1
           fi
-          rustup default "$RUST_TOOLCHAIN"
+          case "$search_dir" in
+            "$repo_root"|"$repo_root"/*) ;;
+            *)
+              echo "::error::working_directory (${WORKDIR}) がリポジトリルート配下ではありません"
+              exit 1
+              ;;
+          esac
+
+          # WORKDIR からリポジトリルート方向へ親を辿り、rust-toolchain(.toml) を検出する。
+          # - rustup の実挙動に合わせ、同一ディレクトリ併存時は拡張子なし rust-toolchain を優先する
+          # - symlink およびリポジトリルート外を指すパスは fail-closed で拒否する
+          tc_file=""
+          while :; do
+            cand_legacy="${search_dir}/rust-toolchain"
+            cand_toml="${search_dir}/rust-toolchain.toml"
+            if [ -L "$cand_legacy" ]; then
+              echo "::error::${cand_legacy} はシンボリックリンクのため使用できません"
+              exit 1
+            fi
+            if [ -L "$cand_toml" ]; then
+              echo "::error::${cand_toml} はシンボリックリンクのため使用できません"
+              exit 1
+            fi
+            if [ -f "$cand_legacy" ]; then
+              if [ -f "$cand_toml" ]; then
+                echo "::warning::${cand_legacy} と ${cand_toml} が併存しています（rustup の優先順位に従い ${cand_legacy} を使用します）"
+              fi
+              tc_file="$cand_legacy"
+              break
+            elif [ -f "$cand_toml" ]; then
+              tc_file="$cand_toml"
+              break
+            fi
+            [ "$search_dir" = "$repo_root" ] && break
+            parent_dir="$(dirname "$search_dir")"
+            [ "$parent_dir" = "$search_dir" ] && break
+            search_dir="$parent_dir"
+          done
+
+          if [ -n "$tc_file" ]; then
+            if ! python3 - "$tc_file" <<'PY'
+          import os, pathlib, sys
+
+          tc_arg = sys.argv[1]
+          repo_real = pathlib.Path(os.path.realpath(os.getcwd()))
+          tc_real = pathlib.Path(os.path.realpath(tc_arg))
+          try:
+              rel = tc_real.relative_to(repo_real)
+          except ValueError:
+              print(f"::error::{tc_arg} の実体がリポジトリルート配下ではありません", file=sys.stderr)
+              sys.exit(1)
+          if str(rel) in ("", "."):
+              print(f"::error::{tc_arg} の実体が不正です", file=sys.stderr)
+              sys.exit(1)
+          PY
+            then
+              exit 1
+            fi
+          fi
+
+          # rust-toolchain / rust-toolchain.toml から実効ツールチェーンを厳密に解析する。
+          # - TOML 形式（拡張子なしファイルも含む）は Python tomllib で解析
+          # - [toolchain] path = ... は共有 RUSTUP_HOME 管理対象外のため fail-closed
+          # - channel 省略の [toolchain]（components 等のみ）は既定 stable を使用
+          # - 空/コメントのみ/解釈不能なファイルは fail-closed（ファイル生内容はログ出力しない）
+          parse_toolchain_file() {
+            local file="$1"
+            python3 - "$file" <<'PY'
+          import pathlib, sys
+
+          try:
+              import tomllib
+          except ImportError:
+              try:
+                  import tomli as tomllib
+              except ImportError:
+                  tomllib = None
+
+          path = pathlib.Path(sys.argv[1])
+          is_toml_ext = path.name.endswith(".toml")
+          raw = path.read_bytes()
+          try:
+              text = raw.decode("utf-8")
+          except UnicodeDecodeError:
+              print(f"::error::{path} は有効な UTF-8 ではありません", file=sys.stderr)
+              sys.exit(1)
+
+          lines = [ln.strip() for ln in text.splitlines()]
+          nonempty = [ln for ln in lines if ln and not ln.startswith("#")]
+          if not nonempty:
+              print(f"::error::{path} が空またはコメントのみのためツールチェーンを解決できませんでした", file=sys.stderr)
+              sys.exit(1)
+
+          looks_toml = is_toml_ext or nonempty[0].startswith("[") or "=" in nonempty[0]
+          if looks_toml:
+              if tomllib is None:
+                  print(
+                      f"::error::{path} の解析には Python 3.11+（tomllib）または tomli が必要です",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              try:
+                  doc = tomllib.loads(text)
+              except tomllib.TOMLDecodeError:
+                  print(f"::error::{path} の TOML 形式を解釈できませんでした", file=sys.stderr)
+                  sys.exit(1)
+              tc = doc.get("toolchain")
+              if tc is None:
+                  print(f"::error::{path} に [toolchain] テーブルがありません", file=sys.stderr)
+                  sys.exit(1)
+              if not isinstance(tc, dict):
+                  print(f"::error::{path} の toolchain 指定が不正です", file=sys.stderr)
+                  sys.exit(1)
+              if "path" in tc:
+                  print(f"::error::{path} の path 指定は共有 RUSTUP_HOME 運用ではサポートしていません", file=sys.stderr)
+                  sys.exit(1)
+              channel = tc.get("channel")
+              if channel is None:
+                  print(
+                      f"::error::{path} の [toolchain] に channel が指定されていません（共有 RUSTUP_HOME 運用では channel 明示または rust_toolchain 入力が必要です）",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              if not isinstance(channel, str) or not channel.strip():
+                  print(f"::error::{path} の channel 形式を解釈できません", file=sys.stderr)
+                  sys.exit(1)
+              print(channel.strip())
+          else:
+              print(nonempty[0])
+          PY
+          }
+
+          # 共有 RUSTUP_HOME で並列ジョブ間の settings.toml 競合を避けるため、
+          # rustup default は使わず $GITHUB_ENV の RUSTUP_TOOLCHAIN で指定する。
+          # 既定値 (stable) かつリポジトリに rust-toolchain(.toml) がある場合は
+          # リポジトリ側の指定を優先し、その実効ツールチェーンをロック下で導入・検証する。
+          effective_tc="$RUST_TOOLCHAIN"
+          should_export_env=1
+          if [ "$RUST_TOOLCHAIN" = "stable" ] && [ -n "$tc_file" ]; then
+            should_export_env=0
+            parsed_tc="$(parse_toolchain_file "$tc_file")"
+            if ! [[ "$parsed_tc" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+              echo "::error::${tc_file} から解決したツールチェーン名が不正です"
+              exit 1
+            fi
+            if [ -n "${RUSTUP_TOOLCHAIN:-}" ] && [ "$RUSTUP_TOOLCHAIN" != "$parsed_tc" ]; then
+              echo "::error::環境変数 RUSTUP_TOOLCHAIN が ${tc_file} の解決結果と競合するため終了します（rust_toolchain 入力で明示指定してください）"
+              exit 1
+            fi
+            effective_tc="$parsed_tc"
+            echo "rust-toolchain file (${tc_file}) detected with default input 'stable'; resolving effective toolchain '${effective_tc}'"
+          fi
+
+          install_or_verify_toolchain() {
+            local tc="$1"
+            local tc_escaped="${tc//./\\.}"
+            if [ "$RUNNER_ENV" = "self-hosted" ] \
+              && rustup toolchain list | grep -qE "^${tc_escaped}(-|[[:space:]]|$)" \
+              && rustup component list --toolchain "$tc" --installed | grep -q '^rustfmt' \
+              && rustup component list --toolchain "$tc" --installed | grep -q '^clippy'; then
+              echo "self-hosted: using preinstalled toolchain ${tc}"
+            else
+              rustup toolchain install "$tc" --profile minimal \
+                --component rustfmt --component clippy
+            fi
+          }
+
+          # self-hosted 共有 RUSTUP_HOME での判定〜導入間の TOCTOU および同時書き込み競合を防ぐため、
+          # 判定と導入を同一の flock（最大待機 300 秒）内で直列化する。
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          if [ "$RUNNER_ENV" = "self-hosted" ]; then
+            if command -v flock >/dev/null 2>&1; then
+              mkdir -p "$(dirname "$lock_file")"
+              (
+                exec 9>"$lock_file"
+                echo "self-hosted: acquiring rustup lock (${lock_file})"
+                if ! flock -w 300 9; then
+                  echo "::error::rustup 導入ロック (${lock_file}) の取得に失敗またはタイムアウトしました（300 秒）"
+                  exit 1
+                fi
+                install_or_verify_toolchain "$effective_tc"
+              )
+            else
+              echo "::warning::flock が見つからないため self-hosted の rustup 導入をロックなしで実行します"
+              install_or_verify_toolchain "$effective_tc"
+            fi
+          else
+            install_or_verify_toolchain "$effective_tc"
+          fi
+
+          printf 'EFFECTIVE_RUST_TOOLCHAIN=%s\n' "$effective_tc" >> "$GITHUB_ENV"
+          if [ "$should_export_env" -eq 1 ]; then
+            printf 'RUSTUP_TOOLCHAIN=%s\n' "$effective_tc" >> "$GITHUB_ENV"
+          fi
 
       - name: 追加ターゲット（wasm32 等）
         if: inputs.wasm_targets != ''
         shell: bash
+        working-directory: ${{ inputs.working_directory }}
         env:
           TARGETS: ${{ env.SANITIZED_WASM_TARGETS }}
           RUNNER_ENV: ${{ runner.environment }}
         run: |
           set -euo pipefail
+          target_tc="${RUSTUP_TOOLCHAIN:-${EFFECTIVE_RUST_TOOLCHAIN:-}}"
+          tc_args=()
+          if [ -n "$target_tc" ]; then
+            tc_args=(--toolchain "$target_tc")
+          fi
           IFS=',' read -r -a targets <<< "$TARGETS"
+          validated_targets=()
           for target in ${targets[@]+"${targets[@]}"}; do
             target="${target#"${target%%[![:space:]]*}"}"
             target="${target%"${target##*[![:space:]]}"}"
@@ -261,13 +466,41 @@ jobs:
               echo "::error::wasm_targets に不正なターゲットがあります: $target"
               exit 1
             fi
-            if [ "$RUNNER_ENV" = "self-hosted" ] \
-              && rustup target list --installed | grep -qx "$target"; then
-              echo "self-hosted: target ${target} already installed"
-            else
-              rustup target add "$target"
-            fi
+            validated_targets+=("$target")
           done
+          [ ${#validated_targets[@]} -eq 0 ] && exit 0
+
+          install_or_verify_targets() {
+            for target in "${validated_targets[@]}"; do
+              if [ "$RUNNER_ENV" = "self-hosted" ] \
+                && rustup target list ${tc_args[@]+"${tc_args[@]}"} --installed | grep -qx "$target"; then
+                echo "self-hosted: target ${target} already installed"
+              else
+                rustup target add ${tc_args[@]+"${tc_args[@]}"} "$target"
+              fi
+            done
+          }
+
+          lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
+          if [ "$RUNNER_ENV" = "self-hosted" ]; then
+            if command -v flock >/dev/null 2>&1; then
+              mkdir -p "$(dirname "$lock_file")"
+              (
+                exec 9>"$lock_file"
+                echo "self-hosted: acquiring rustup lock (${lock_file})"
+                if ! flock -w 300 9; then
+                  echo "::error::rustup 導入ロック (${lock_file}) の取得に失敗またはタイムアウトしました（300 秒）"
+                  exit 1
+                fi
+                install_or_verify_targets
+              )
+            else
+              echo "::warning::flock が見つからないため self-hosted の rustup target add をロックなしで実行します"
+              install_or_verify_targets
+            fi
+          else
+            install_or_verify_targets
+          fi
 
       # self-hosted ランナーではローカルディスク上に target/ がそのまま残る一方、
       # リモートキャッシュの圧縮・アップロードが大型ワークスペースで長時間滞留するため、
@@ -293,6 +526,14 @@ jobs:
               echo 'invalid env_vars line' >&2
               exit 1
             fi
+            key="${line%%=*}"
+            key_upper="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+            case "$key_upper" in
+              RUSTUP_HOME|RUSTUP_TOOLCHAIN)
+                echo "::error::env_vars で予約キー ${key} は指定できません（rust_toolchain 入力またはランナー環境設定を使用してください）" >&2
+                exit 1
+                ;;
+            esac
             printf '%s\n' "$line" >> "$GITHUB_ENV"
           done <<< "$ENV_VARS"
 
