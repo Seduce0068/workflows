@@ -596,6 +596,77 @@ jobs:
               assert "タイムアウト" in res_k.stdout + res_k.stderr, res_k.stdout + res_k.stderr
               assert "rustup toolchain install" not in log_k.read_text(encoding="utf-8")
 
+              # (l) symlinked rust-toolchain fails closed and never leaks secret file contents
+              secret_file = root / "secret.txt"
+              secret_file.write_text("TOP_SECRET_VALUE=super-secret-token-123\n", encoding="utf-8")
+              repo_l = root / "repo_l"
+              repo_l.mkdir()
+              (repo_l / "rust-toolchain").symlink_to(secret_file)
+              res_l, log_l, _ = run_tc(repo_l, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res_l.returncode != 0, res_l.stdout + res_l.stderr
+              combined_l = res_l.stdout + res_l.stderr
+              assert "シンボリックリンク" in combined_l, combined_l
+              assert "TOP_SECRET_VALUE" not in combined_l, combined_l
+              assert "rustup toolchain install" not in log_l
+
+              # (m) both rust-toolchain and rust-toolchain.toml -> matches rustup (extensionless wins + warning)
+              repo_m = root / "repo_m"
+              repo_m.mkdir()
+              (repo_m / "rust-toolchain").write_text("1.88.0\n", encoding="utf-8")
+              (repo_m / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.95.0"\n', encoding="utf-8")
+              res_m, log_m, gh_env_m = run_tc(repo_m, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res_m.returncode == 0, res_m.stdout + res_m.stderr
+              assert "::warning::" in res_m.stdout, res_m.stdout
+              assert "EFFECTIVE_RUST_TOOLCHAIN=1.88.0\n" in gh_env_m, gh_env_m
+              assert "rustup toolchain install 1.88.0 " in log_m, log_m
+
+              # (n) ambient RUSTUP_TOOLCHAIN conflicting with rust-toolchain.toml fails closed
+              repo_n = root / "repo_n"
+              repo_n.mkdir()
+              (repo_n / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.95.0"\n', encoding="utf-8")
+              log_n = repo_n / "mock.log"
+              env_n_file = repo_n / "github.env"
+              log_n.write_text("", encoding="utf-8")
+              env_n_file.write_text("", encoding="utf-8")
+              env_n = os.environ.copy()
+              env_n["MOCK_LOG"] = str(log_n)
+              env_n["GITHUB_ENV"] = str(env_n_file)
+              env_n["RUSTUP_HOME"] = str(repo_n / "rustup_home")
+              env_n["RUST_TOOLCHAIN"] = "stable"
+              env_n["RUSTUP_TOOLCHAIN"] = "nightly"
+              env_n["RUNNER_ENV"] = "self-hosted"
+              env_n["WORKDIR"] = "."
+              env_n["PATH"] = f"{bin_with_flock}:{os.environ['PATH']}"
+              res_n = subprocess.run(["bash", "-c", tc_script], cwd=repo_n, env=env_n, capture_output=True, text=True)
+              assert res_n.returncode != 0, res_n.stdout + res_n.stderr
+              assert "競合" in res_n.stdout + res_n.stderr, res_n.stdout + res_n.stderr
+              assert "rustup toolchain install" not in log_n.read_text(encoding="utf-8")
+
+              # (o) TOML edge cases: [ toolchain ] spacing, quoted key, channel-less [toolchain]
+              repo_o1 = root / "repo_o1"
+              repo_o1.mkdir()
+              (repo_o1 / "rust-toolchain.toml").write_text('[ toolchain ]\n"channel" = "1.88.0"\n', encoding="utf-8")
+              res_o1, _, gh_env_o1 = run_tc(repo_o1, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res_o1.returncode == 0, res_o1.stdout + res_o1.stderr
+              assert "EFFECTIVE_RUST_TOOLCHAIN=1.88.0\n" in gh_env_o1, gh_env_o1
+
+              repo_o2 = root / "repo_o2"
+              repo_o2.mkdir()
+              (repo_o2 / "rust-toolchain.toml").write_text('[toolchain]\ncomponents = ["rustfmt"]\n', encoding="utf-8")
+              res_o2, _, gh_env_o2 = run_tc(repo_o2, ".", "stable", "self-hosted", preinstalled=False, with_flock=True)
+              assert res_o2.returncode == 0, res_o2.stdout + res_o2.stderr
+              assert "EFFECTIVE_RUST_TOOLCHAIN=stable\n" in gh_env_o2, gh_env_o2
+
+              # (p) env_vars rejects reserved keys RUSTUP_HOME and RUSTUP_TOOLCHAIN
+              env_step = next(s for s in steps if s.get("name") == "環境変数（追加）")["run"]
+              for reserved in ("RUSTUP_HOME=/tmp/x", "RUSTUP_TOOLCHAIN=nightly"):
+                  env_p = os.environ.copy()
+                  env_p["ENV_VARS"] = reserved
+                  env_p["GITHUB_ENV"] = str(root / "env_p")
+                  res_p = subprocess.run(["bash", "-c", env_step], env=env_p, capture_output=True, text=True)
+                  assert res_p.returncode != 0, f"expected reserved key rejected: {reserved}"
+                  assert "予約キー" in res_p.stderr + res_p.stdout
+
           print("PASS: rust-gates shared RUSTUP_HOME / flock / RUSTUP_TOOLCHAIN regression")
           PY
 

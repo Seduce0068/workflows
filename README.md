@@ -98,7 +98,7 @@ jobs:
   `CARGO_INCREMENTAL=0` を渡す。
 - 秘密情報は渡さない（`secrets` は使わず、入力は `with` のみ）。
 - ツールチェーン指定は共有 `RUSTUP_HOME` での並列ジョブ競合を防ぐため `rustup default` を使用せず `$GITHUB_ENV` の `RUSTUP_TOOLCHAIN` で行う。優先順位は「`rust_toolchain` に既定の `stable` 以外を明示した場合は入力優先、既定 `stable` のままリポジトリ（`working_directory` からリポジトリルートまで親方向へ探索。リポジトリ外は失敗）に `rust-toolchain(.toml)` がある場合はファイル優先（その実効ツールチェーンを自動解決して導入確認）」となる。
-- `self-hosted` ランナーでは、ツールチェーンおよび `wasm_targets` の導入判定〜追加を `${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock` 上の `flock -w 300` で直列化する（`util-linux` の `flock` が無い環境では `::warning::` を出力して非ロック実行）。共有 `RUSTUP_HOME` や `RUSTUP_TOOLCHAIN` は `env_vars`（ツールチェーン導入・追加ターゲットより後段で適用）ではなく、runner / systemd ユニットや `rust_toolchain` 入力で設定する。
+- `self-hosted` ランナーでは、ツールチェーンおよび `wasm_targets` の導入判定〜追加を `${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock` 上の `flock -w 300` で直列化する（`util-linux` の `flock` が無い環境では `::warning::` を出力して非ロック実行）。共有 `RUSTUP_HOME` は runner / systemd ユニットで設定し、`RUSTUP_TOOLCHAIN` は`rust-toolchain(.toml)` との競合（不一致時は fail-closed）を避けるため runner 側で固定せず`rust_toolchain` 入力で指定する。`env_vars` での `RUSTUP_HOME` / `RUSTUP_TOOLCHAIN` 指定は禁止（fail-closed）。
 
 ## secret-gates.yml
 

@@ -247,13 +247,28 @@ jobs:
           esac
 
           # WORKDIR からリポジトリルート方向へ親を辿り、rust-toolchain(.toml) を検出する。
+          # - rustup の実挙動に合わせ、同一ディレクトリ併存時は拡張子なし rust-toolchain を優先する
+          # - symlink およびリポジトリルート外を指すパスは fail-closed で拒否する
           tc_file=""
           while :; do
-            if [ -f "${search_dir}/rust-toolchain.toml" ]; then
-              tc_file="${search_dir}/rust-toolchain.toml"
+            cand_legacy="${search_dir}/rust-toolchain"
+            cand_toml="${search_dir}/rust-toolchain.toml"
+            if [ -L "$cand_legacy" ]; then
+              echo "::error::${cand_legacy} はシンボリックリンクのため使用できません"
+              exit 1
+            fi
+            if [ -L "$cand_toml" ]; then
+              echo "::error::${cand_toml} はシンボリックリンクのため使用できません"
+              exit 1
+            fi
+            if [ -f "$cand_legacy" ]; then
+              if [ -f "$cand_toml" ]; then
+                echo "::warning::${cand_legacy} と ${cand_toml} が併存しています（rustup の優先順位に従い ${cand_legacy} を使用します）"
+              fi
+              tc_file="$cand_legacy"
               break
-            elif [ -f "${search_dir}/rust-toolchain" ]; then
-              tc_file="${search_dir}/rust-toolchain"
+            elif [ -f "$cand_toml" ]; then
+              tc_file="$cand_toml"
               break
             fi
             [ "$search_dir" = "$repo_root" ] && break
@@ -262,74 +277,70 @@ jobs:
             search_dir="$parent_dir"
           done
 
+          if [ -n "$tc_file" ]; then
+            tc_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$tc_file")"
+            case "$tc_real" in
+              "$repo_root"/*) ;;
+              *)
+                echo "::error::${tc_file} の実体がリポジトリルート配下ではありません"
+                exit 1
+                ;;
+            esac
+          fi
+
           # rust-toolchain / rust-toolchain.toml から実効ツールチェーンを厳密に解析する。
-          # - TOML 形式（拡張子なしファイルも含む）の single/double quote channel に対応
+          # - TOML 形式（拡張子なしファイルも含む）は Python tomllib で解析
           # - [toolchain] path = ... は共有 RUSTUP_HOME 管理対象外のため fail-closed
-          # - 空/コメントのみ/解釈不能なファイルは fail-closed
+          # - channel 省略の [toolchain]（components 等のみ）は既定 stable を使用
+          # - 空/コメントのみ/解釈不能なファイルは fail-closed（ファイル生内容はログ出力しない）
           parse_toolchain_file() {
             local file="$1"
-            local raw_line line trimmed
-            local is_toml=0 in_toolchain=0 saw_nonempty=0
-            local channel="" has_path=0 legacy_first=""
-            [[ "$file" == *.toml ]] && is_toml=1
+            python3 - "$file" <<'PY'
+          import pathlib, sys, tomllib
 
-            while IFS= read -r raw_line || [ -n "$raw_line" ]; do
-              line="${raw_line%$'\r'}"
-              # 行頭・行末空白の除去
-              trimmed="${line#"${line%%[![:space:]]*}"}"
-              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-              [ -z "$trimmed" ] && continue
-              [[ "$trimmed" == \#* ]] && continue
-              saw_nonempty=1
+          path = pathlib.Path(sys.argv[1])
+          is_toml_ext = path.name.endswith(".toml")
+          raw = path.read_bytes()
+          try:
+              text = raw.decode("utf-8")
+          except UnicodeDecodeError:
+              print(f"::error::{path} は有効な UTF-8 ではありません", file=sys.stderr)
+              sys.exit(1)
 
-              if [[ "$trimmed" =~ ^\[toolchain\]([[:space:]]*\#.*)?$ ]]; then
-                is_toml=1
-                in_toolchain=1
-                continue
-              elif [[ "$trimmed" =~ ^\[[^]]+\]([[:space:]]*\#.*)?$ ]]; then
-                is_toml=1
-                in_toolchain=0
-                continue
-              fi
+          lines = [ln.strip() for ln in text.splitlines()]
+          nonempty = [ln for ln in lines if ln and not ln.startswith("#")]
+          if not nonempty:
+              print(f"::error::{path} が空またはコメントのみのためツールチェーンを解決できませんでした", file=sys.stderr)
+              sys.exit(1)
 
-              if [ "$is_toml" -eq 1 ]; then
-                if [ "$in_toolchain" -eq 1 ]; then
-                  if [[ "$trimmed" =~ ^path[[:space:]]*= ]]; then
-                    has_path=1
-                    break
-                  elif [[ "$trimmed" =~ ^channel[[:space:]]*=[[:space:]]*\"([^\"]+)\"([[:space:]]*\#.*)?$ ]]; then
-                    channel="${BASH_REMATCH[1]}"
-                  elif [[ "$trimmed" =~ ^channel[[:space:]]*=[[:space:]]*\'([^\']+)\'([[:space:]]*\#.*)?$ ]]; then
-                    channel="${BASH_REMATCH[1]}"
-                  elif [[ "$trimmed" =~ ^channel[[:space:]]*= ]]; then
-                    echo "::error::${file} の channel 形式を解釈できません: ${trimmed}" >&2
-                    return 1
-                  fi
-                fi
-              else
-                if [ -z "$legacy_first" ]; then
-                  legacy_first="$trimmed"
-                fi
-              fi
-            done < "$file"
-
-            if [ "$has_path" -eq 1 ]; then
-              echo "::error::${file} の path 指定は共有 RUSTUP_HOME 運用ではサポートしていません" >&2
-              return 1
-            fi
-            if [ "$is_toml" -eq 1 ]; then
-              if [ -z "$channel" ]; then
-                echo "::error::${file} から [toolchain] channel を解決できませんでした" >&2
-                return 1
-              fi
-              printf '%s\n' "$channel"
-            else
-              if [ "$saw_nonempty" -eq 0 ] || [ -z "$legacy_first" ]; then
-                echo "::error::${file} が空またはコメントのみのためツールチェーンを解決できませんでした" >&2
-                return 1
-              fi
-              printf '%s\n' "$legacy_first"
-            fi
+          looks_toml = is_toml_ext or nonempty[0].startswith("[") or "=" in nonempty[0]
+          if looks_toml:
+              try:
+                  doc = tomllib.loads(text)
+              except tomllib.TOMLDecodeError:
+                  print(f"::error::{path} の TOML 形式を解釈できませんでした", file=sys.stderr)
+                  sys.exit(1)
+              tc = doc.get("toolchain")
+              if tc is None:
+                  print(f"::error::{path} に [toolchain] テーブルがありません", file=sys.stderr)
+                  sys.exit(1)
+              if not isinstance(tc, dict):
+                  print(f"::error::{path} の toolchain 指定が不正です", file=sys.stderr)
+                  sys.exit(1)
+              if "path" in tc:
+                  print(f"::error::{path} の path 指定は共有 RUSTUP_HOME 運用ではサポートしていません", file=sys.stderr)
+                  sys.exit(1)
+              channel = tc.get("channel")
+              if channel is None:
+                  print("stable")
+                  sys.exit(0)
+              if not isinstance(channel, str) or not channel.strip():
+                  print(f"::error::{path} の channel 形式を解釈できません", file=sys.stderr)
+                  sys.exit(1)
+              print(channel.strip())
+          else:
+              print(nonempty[0])
+          PY
           }
 
           # 共有 RUSTUP_HOME で並列ジョブ間の settings.toml 競合を避けるため、
@@ -340,12 +351,13 @@ jobs:
           should_export_env=1
           if [ "$RUST_TOOLCHAIN" = "stable" ] && [ -n "$tc_file" ]; then
             should_export_env=0
-            if [ -n "${RUSTUP_TOOLCHAIN:-}" ]; then
-              echo "::warning::環境変数 RUSTUP_TOOLCHAIN (${RUSTUP_TOOLCHAIN}) が設定されているため、rust-toolchain ファイル (${tc_file}) より優先される可能性があります"
-            fi
             parsed_tc="$(parse_toolchain_file "$tc_file")"
             if ! [[ "$parsed_tc" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-              echo "::error::${tc_file} から解決したツールチェーン名が不正です: ${parsed_tc}"
+              echo "::error::${tc_file} から解決したツールチェーン名が不正です"
+              exit 1
+            fi
+            if [ -n "${RUSTUP_TOOLCHAIN:-}" ] && [ "$RUSTUP_TOOLCHAIN" != "$parsed_tc" ]; then
+              echo "::error::環境変数 RUSTUP_TOOLCHAIN が ${tc_file} の解決結果と競合するため終了します（rust_toolchain 入力で明示指定してください）"
               exit 1
             fi
             effective_tc="$parsed_tc"
@@ -478,6 +490,13 @@ jobs:
               echo 'invalid env_vars line' >&2
               exit 1
             fi
+            key="${line%%=*}"
+            case "$key" in
+              RUSTUP_HOME|RUSTUP_TOOLCHAIN)
+                echo "::error::env_vars で予約キー ${key} は指定できません（rust_toolchain 入力またはランナー環境設定を使用してください）" >&2
+                exit 1
+                ;;
+            esac
             printf '%s\n' "$line" >> "$GITHUB_ENV"
           done <<< "$ENV_VARS"
 
