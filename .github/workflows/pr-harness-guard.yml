@@ -4,6 +4,13 @@
 # 呼び出し側からは次のように参照する:
 #   uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@v1
 # 入力の一覧は README.md を参照。
+#
+# DSH minor-fix fast-path 運用メモ:
+# - DSH が小規模修正 PR を新規作成する場合: 独立行 `Author-Harness: dsh` を記載し、別ハーネスが承認・マージする。
+# - 他ハーネス作成 PR に DSH（または別ハーネス）が軽微修正コミットを追加する場合:
+#   元の `Author-Harness: <primary>` 行は単一のまま維持し、必要に応じて独立行
+#   `Co-Author-Harness: <token>`（カンマ区切りまたは複数行可）で追加貢献ハーネスを併記する。
+#   `Co-Author-Harness:` は任意（省略時は完全後方互換）で、記載された場合のみ同じ正規トークン集合で厳格検証する。
 name: PR harness guard
 
 on:
@@ -40,9 +47,14 @@ jobs:
           ALLOW_BOT: ${{ inputs.allow_bot }}
         run: |
           set -euo pipefail
-          tmp_rs="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_harness_guard_XXXXXX.rs")"
-          tmp_bin="${tmp_rs%.rs}"
-          trap 'rm -f "$tmp_rs" "$tmp_bin"' EXIT
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pr_harness_guard.XXXXXX")"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          exe=""
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) exe=".exe" ;;
+          esac
+          tmp_rs="${tmp_dir}/pr_harness_guard.rs"
+          tmp_bin="${tmp_dir}/pr_harness_guard${exe}"
           cat << 'RS' > "$tmp_rs"
           use std::collections::BTreeSet;
           use std::env;
@@ -58,7 +70,7 @@ jobs:
               if len >= 3 { Some((ch, len)) } else { None }
           }
 
-          fn looks_like_author_harness(stripped: &str) -> bool {
+          fn looks_like_header(stripped: &str, key: &str) -> bool {
               let mut s = stripped;
               if let Some(rest) = s.strip_prefix('-').or_else(|| s.strip_prefix('*')) {
                   let trimmed = rest.trim_start();
@@ -69,7 +81,6 @@ jobs:
               if let Some(rest) = s.strip_prefix("**") {
                   s = rest;
               }
-              let key = "author-harness";
               let Some(prefix) = s.get(..key.len()) else {
                   return false;
               };
@@ -83,21 +94,43 @@ jobs:
               rest.trim_start().starts_with(':')
           }
 
-          fn parse_strict(line: &str) -> Option<String> {
-              let key = "author-harness:";
-              let prefix = line.get(..key.len())?;
-              if !prefix.eq_ignore_ascii_case(key) {
-                  return None;
-              }
-              let token = line[key.len()..].trim();
-              if token.is_empty()
-                  || !token
+          fn is_valid_token_chars(token: &str) -> bool {
+              !token.is_empty()
+                  && token
                       .bytes()
                       .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-              {
+          }
+
+          fn parse_strict_single(line: &str, key_colon: &str) -> Option<String> {
+              let prefix = line.get(..key_colon.len())?;
+              if !prefix.eq_ignore_ascii_case(key_colon) {
+                  return None;
+              }
+              let token = line[key_colon.len()..].trim();
+              if !is_valid_token_chars(token) {
                   return None;
               }
               Some(token.to_ascii_lowercase())
+          }
+
+          fn parse_strict_list(line: &str, key_colon: &str) -> Option<Vec<String>> {
+              let prefix = line.get(..key_colon.len())?;
+              if !prefix.eq_ignore_ascii_case(key_colon) {
+                  return None;
+              }
+              let rest = line[key_colon.len()..].trim();
+              if rest.is_empty() {
+                  return None;
+              }
+              let mut out = Vec::new();
+              for part in rest.split(',') {
+                  let token = part.trim();
+                  if !is_valid_token_chars(token) {
+                      return None;
+                  }
+                  out.push(token.to_ascii_lowercase());
+              }
+              Some(out)
           }
 
           fn main() {
@@ -116,6 +149,7 @@ jobs:
               let mut fence_char = '\0';
               let mut fence_len = 0usize;
               let mut raw_lines = Vec::new();
+              let mut raw_co_author_lines = Vec::new();
 
               for line in body.lines() {
                   let stripped = line.trim();
@@ -132,8 +166,10 @@ jobs:
                   if in_fence {
                       continue;
                   }
-                  if looks_like_author_harness(stripped) {
+                  if looks_like_header(stripped, "author-harness") {
                       raw_lines.push(stripped.to_string());
+                  } else if looks_like_header(stripped, "co-author-harness") {
+                      raw_co_author_lines.push(stripped.to_string());
                   }
               }
 
@@ -146,7 +182,7 @@ jobs:
 
               let mut parsed = Vec::new();
               for line in &raw_lines {
-                  match parse_strict(line) {
+                  match parse_strict_single(line, "author-harness:") {
                       Some(tok) if allowed.contains(&tok.as_str()) => parsed.push(tok),
                       _ => {
                           println!(
@@ -164,7 +200,28 @@ jobs:
                   process::exit(1);
               }
 
+              let mut co_authors = BTreeSet::new();
+              for line in &raw_co_author_lines {
+                  match parse_strict_list(line, "co-author-harness:") {
+                      Some(tokens) if tokens.iter().all(|tok| allowed.contains(&tok.as_str())) => {
+                          for tok in tokens {
+                              co_authors.insert(tok);
+                          }
+                      }
+                      _ => {
+                          println!(
+                              "::error::Invalid Co-Author-Harness declaration: '{line}'. Use exact canonical token(s) 'Co-Author-Harness: <{allowed_str}>' (comma-separated allowed, no backticks/bullets/parentheticals)."
+                          );
+                          process::exit(1);
+                      }
+                  }
+              }
+
               println!("Verified Author-Harness: {}", parsed[0]);
+              if !co_authors.is_empty() {
+                  let list: Vec<&str> = co_authors.iter().map(String::as_str).collect();
+                  println!("Verified Co-Author-Harness: {}", list.join(", "));
+              }
           }
           RS
           rustc --edition 2024 --crate-name pr_harness_guard "$tmp_rs" -o "$tmp_bin"

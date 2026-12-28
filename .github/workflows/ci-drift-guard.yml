@@ -50,8 +50,24 @@ jobs:
           EXPECTED_WF_SHA: ${{ inputs.expected_workflows_sha }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os, pathlib, re, sys, yaml
+          PY_BIN=""
+          for cand in python3 python; do
+            if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY_BIN="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY_BIN" ]; then
+            echo "::error::Python 3 (python3 または python) が見つかりません" >&2
+            exit 1
+          fi
+          "$PY_BIN" - <<'PY'
+          import os, pathlib, re, sys
+          try:
+              import yaml
+          except ImportError:
+              print("::error::PyYAML (yaml) が見つかりません（ci-drift-guard の実行には PyYAML が必要です）", file=sys.stderr)
+              sys.exit(1)
 
           allow_ubuntu_latest = os.environ.get("ALLOW_UBUNTU_LATEST", "false").lower() == "true"
           expected_wf_sha = os.environ.get("EXPECTED_WF_SHA", "").strip()
