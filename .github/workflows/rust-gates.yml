@@ -182,8 +182,8 @@ jobs:
             done
           done <<< "$APT_PACKAGES"
           if [[ ${#pkgs[@]} -gt 0 && "$RUNNER_OS" != "Linux" ]]; then
-            echo "::error::apt_packages は Linux ランナーでのみ使用できます"
-            exit 1
+            echo "::warning::apt_packages は Debian/Ubuntu Linux ランナーでのみ適用されます（${RUNNER_OS} ではスキップします）"
+            pkgs=()
           fi
           (IFS=' '; printf 'SANITIZED_APT_PACKAGES=%s\n' "${pkgs[*]-}") >> "$GITHUB_ENV"
           if [[ ! "$WARN_RS_BYTES" =~ ^[0-9]+$ ]]; then
@@ -206,8 +206,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
+          run_root() {
+            if [ "$(id -u)" -eq 0 ]; then
+              "$@"
+            elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              sudo -n "$@"
+            else
+              return 1
+            fi
+          }
+          if run_root rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; then
+            if command -v apt-get >/dev/null 2>&1; then
+              run_root apt-get clean || true
+            fi
+          else
+            echo "::warning::root またはパスワードなし sudo が利用できないためディスク解放をスキップします"
+          fi
           df -h
 
       - name: 追加の apt パッケージ
@@ -224,14 +238,40 @@ jobs:
               exit 1
             fi
           done
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::warning::apt-get が利用できない環境（非 Debian/Ubuntu 系 Linux）のため apt_packages の自動導入をスキップします"
+            exit 0
+          fi
+          missing_pkgs=()
+          if command -v dpkg-query >/dev/null 2>&1; then
+            for pkg in "${pkgs[@]}"; do
+              if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+                missing_pkgs+=("$pkg")
+              fi
+            done
+          else
+            missing_pkgs=("${pkgs[@]}")
+          fi
+          if [ ${#missing_pkgs[@]} -eq 0 ]; then
+            echo "All requested apt_packages are already installed; skipping apt-get"
+            exit 0
+          fi
+          if [ "$(id -u)" -eq 0 ]; then
+            apt-get update
+            apt-get install -y --no-install-recommends "${missing_pkgs[@]}"
+          elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends "${missing_pkgs[@]}"
+          else
+            echo "::warning::root またはパスワードなし sudo が利用できないため未導入の apt_packages (${missing_pkgs[*]}) の自動導入をスキップします（必要な場合はランナー側で事前導入してください）"
+          fi
 
       - name: Rust ツールチェーン
         shell: bash
         env:
           RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
           RUNNER_ENV: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
           WORKDIR: ${{ inputs.working_directory }}
         run: |
           set -euo pipefail
@@ -240,6 +280,18 @@ jobs:
             echo 'invalid rust_toolchain value' >&2
             exit 1
           fi
+
+          resolve_python() {
+            local cand
+            for cand in python3 python; do
+              if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+                printf '%s\n' "$cand"
+                return 0
+              fi
+            done
+            echo "::error::Python 3 (python3 または python) が見つかりません" >&2
+            return 1
+          }
 
           # WORKDIR がリポジトリ配下に収まっていることを検証する（親探索の境界保護）。
           repo_root="$(pwd -P)"
@@ -286,8 +338,10 @@ jobs:
             search_dir="$parent_dir"
           done
 
+          PY_BIN=""
           if [ -n "$tc_file" ]; then
-            if ! python3 - "$tc_file" <<'PY'
+            PY_BIN="$(resolve_python)"
+            if ! "$PY_BIN" - "$tc_file" <<'PY'
           import os, pathlib, sys
 
           tc_arg = sys.argv[1]
@@ -314,7 +368,7 @@ jobs:
           # - 空/コメントのみ/解釈不能なファイルは fail-closed（ファイル生内容はログ出力しない）
           parse_toolchain_file() {
             local file="$1"
-            python3 - "$file" <<'PY'
+            "$PY_BIN" - "$file" <<'PY'
           import pathlib, sys
 
           try:
@@ -414,11 +468,31 @@ jobs:
             fi
           }
 
+          acquire_mkdir_lock() {
+            local lock_dir="$1"
+            local timeout_secs="${RUSTUP_LOCK_TIMEOUT_SECS:-300}"
+            if ! [[ "$timeout_secs" =~ ^[0-9]+$ ]]; then
+              timeout_secs=300
+            fi
+            mkdir -p "$(dirname "$lock_dir")"
+            local deadline=$((SECONDS + timeout_secs))
+            while ! mkdir "$lock_dir" 2>/dev/null; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::rustup 導入ロック (${lock_dir}) の取得に失敗またはタイムアウトしました（${timeout_secs} 秒）"
+                return 1
+              fi
+              if command -v sleep >/dev/null 2>&1; then
+                sleep 1
+              fi
+            done
+            return 0
+          }
+
           # self-hosted 共有 RUSTUP_HOME での判定〜導入間の TOCTOU および同時書き込み競合を防ぐため、
-          # 判定と導入を同一の flock（最大待機 300 秒）内で直列化する。
+          # 判定と導入を同一ロック（Linux は flock -w 300、非 Linux/flock 不在環境は mkdir ベースロック）内で直列化する。
           lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
           if [ "$RUNNER_ENV" = "self-hosted" ]; then
-            if command -v flock >/dev/null 2>&1; then
+            if [ "${RUNNER_OS:-Linux}" = "Linux" ] && command -v flock >/dev/null 2>&1; then
               mkdir -p "$(dirname "$lock_file")"
               (
                 exec 9>"$lock_file"
@@ -430,8 +504,13 @@ jobs:
                 install_or_verify_toolchain "$effective_tc"
               )
             else
-              echo "::warning::flock が見つからないため self-hosted の rustup 導入をロックなしで実行します"
-              install_or_verify_toolchain "$effective_tc"
+              lock_dir="${lock_file}.d"
+              echo "::warning::flock が利用できないため mkdir ベースのポータブルロック (${lock_dir}) で self-hosted の rustup 導入を直列化します"
+              (
+                acquire_mkdir_lock "$lock_dir"
+                trap 'if command -v rmdir >/dev/null 2>&1; then rmdir "$lock_dir" 2>/dev/null || true; fi' EXIT
+                install_or_verify_toolchain "$effective_tc"
+              )
             fi
           else
             install_or_verify_toolchain "$effective_tc"
@@ -449,6 +528,7 @@ jobs:
         env:
           TARGETS: ${{ env.SANITIZED_WASM_TARGETS }}
           RUNNER_ENV: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
         run: |
           set -euo pipefail
           target_tc="${RUSTUP_TOOLCHAIN:-${EFFECTIVE_RUST_TOOLCHAIN:-}}"
@@ -481,9 +561,29 @@ jobs:
             done
           }
 
+          acquire_mkdir_lock() {
+            local lock_dir="$1"
+            local timeout_secs="${RUSTUP_LOCK_TIMEOUT_SECS:-300}"
+            if ! [[ "$timeout_secs" =~ ^[0-9]+$ ]]; then
+              timeout_secs=300
+            fi
+            mkdir -p "$(dirname "$lock_dir")"
+            local deadline=$((SECONDS + timeout_secs))
+            while ! mkdir "$lock_dir" 2>/dev/null; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::rustup 導入ロック (${lock_dir}) の取得に失敗またはタイムアウトしました（${timeout_secs} 秒）"
+                return 1
+              fi
+              if command -v sleep >/dev/null 2>&1; then
+                sleep 1
+              fi
+            done
+            return 0
+          }
+
           lock_file="${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock"
           if [ "$RUNNER_ENV" = "self-hosted" ]; then
-            if command -v flock >/dev/null 2>&1; then
+            if [ "${RUNNER_OS:-Linux}" = "Linux" ] && command -v flock >/dev/null 2>&1; then
               mkdir -p "$(dirname "$lock_file")"
               (
                 exec 9>"$lock_file"
@@ -495,8 +595,13 @@ jobs:
                 install_or_verify_targets
               )
             else
-              echo "::warning::flock が見つからないため self-hosted の rustup target add をロックなしで実行します"
-              install_or_verify_targets
+              lock_dir="${lock_file}.d"
+              echo "::warning::flock が利用できないため mkdir ベースのポータブルロック (${lock_dir}) で self-hosted の rustup target add を直列化します"
+              (
+                acquire_mkdir_lock "$lock_dir"
+                trap 'if command -v rmdir >/dev/null 2>&1; then rmdir "$lock_dir" 2>/dev/null || true; fi' EXIT
+                install_or_verify_targets
+              )
             fi
           else
             install_or_verify_targets
@@ -629,7 +734,7 @@ jobs:
           EXTRA_GATES: ${{ inputs.extra_gates }}
         run: |
           set -euo pipefail
-          extra_script="$(mktemp "${RUNNER_TEMP}/extra-gates.XXXXXX")"
+          extra_script="$(mktemp "${RUNNER_TEMP:-/tmp}/extra-gates.XXXXXX")"
           trap 'rm -f "$extra_script"' EXIT
           printf '%s\n' "$EXTRA_GATES" > "$extra_script"
           bash -euo pipefail "$extra_script"

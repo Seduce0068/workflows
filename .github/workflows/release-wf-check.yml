@@ -5,12 +5,18 @@ on:
     tags:
       - "wf-check-v*"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "ビルド・検証に使うランナー（既定: ubuntu-26.04）"
+        required: false
+        type: string
+        default: ubuntu-26.04
 
 permissions: {}
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -30,33 +36,62 @@ jobs:
           cargo build --release --locked
 
       - name: Package binary and SHA256 checksum
+        id: package
         shell: bash
         run: |
           set -euo pipefail
-          out_bin="wf-check-x86_64-unknown-linux-gnu"
-          cp tools/wf-check/target/release/wf-check "$out_bin"
-          chmod +x "$out_bin"
-          sha256sum "$out_bin" > "${out_bin}.sha256"
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          if [ -z "$target" ]; then
+            echo "::error::Failed to detect Rust host target triple via rustc -vV" >&2
+            exit 1
+          fi
+          exe=""
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) exe=".exe" ;;
+          esac
+          out_bin="wf-check-${target}${exe}"
+          cp "tools/wf-check/target/release/wf-check${exe}" "$out_bin"
+          if [ -z "$exe" ]; then
+            chmod +x "$out_bin"
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$out_bin" > "${out_bin}.sha256"
+          elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "$out_bin" > "${out_bin}.sha256"
+          else
+            echo "::error::Neither sha256sum nor shasum is available" >&2
+            exit 1
+          fi
+          {
+            echo "target=${target}"
+            echo "out_bin=${out_bin}"
+            echo "sha_file=${out_bin}.sha256"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/wf-check-v')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: wf-check-x86_64-unknown-linux-gnu
+          subject-path: ${{ steps.package.outputs.out_bin }}
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/wf-check-v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          OUT_BIN: ${{ steps.package.outputs.out_bin }}
+          SHA_FILE: ${{ steps.package.outputs.sha_file }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          gh release create "$tag" \
-            --draft \
-            --title "$tag" \
-            --generate-notes
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              --draft \
+              --title "$tag" \
+              --generate-notes
+          fi
           gh release upload "$tag" \
-            wf-check-x86_64-unknown-linux-gnu \
-            wf-check-x86_64-unknown-linux-gnu.sha256
+            "$OUT_BIN" \
+            "$SHA_FILE" \
+            --clobber
           gh release edit "$tag" --draft=false

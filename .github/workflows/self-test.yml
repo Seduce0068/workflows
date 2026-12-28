@@ -435,7 +435,7 @@ jobs:
               make_executable(bin_no_flock / "rustup", rustup_mock)
 
               # Symlink minimal standard utilities for bin_no_flock so `command -v flock` fails cleanly.
-              for cmd in ["bash", "mkdir", "dirname", "grep", "sed", "head", "tr", "cat", "pwd", "env"]:
+              for cmd in ["bash", "mkdir", "rmdir", "sleep", "dirname", "grep", "sed", "head", "tr", "cat", "pwd", "env"]:
                   for d in ["/usr/bin", "/bin"]:
                       cand = pathlib.Path(d) / cmd
                       if cand.exists():
@@ -444,7 +444,7 @@ jobs:
                               target.symlink_to(cand)
                           break
 
-              def run_tc(repo_dir, workdir, tc_input, runner_env, preinstalled=False, with_flock=True):
+              def run_tc(repo_dir, workdir, tc_input, runner_env, preinstalled=False, with_flock=True, runner_os="Linux", extra_env=None):
                   log_file = repo_dir / "mock.log"
                   env_file = repo_dir / "github.env"
                   rustup_home = repo_dir / "rustup_home"
@@ -456,6 +456,7 @@ jobs:
                   env["RUSTUP_HOME"] = str(rustup_home)
                   env["RUST_TOOLCHAIN"] = tc_input
                   env["RUNNER_ENV"] = runner_env
+                  env["RUNNER_OS"] = runner_os
                   env["WORKDIR"] = workdir
                   if preinstalled:
                       env["MOCK_TOOLCHAINS"] = f"{tc_input}-x86_64-unknown-linux-gnu (default)"
@@ -467,6 +468,8 @@ jobs:
                       env["PATH"] = f"{bin_with_flock}:{os.environ['PATH']}"
                   else:
                       env["PATH"] = str(bin_no_flock)
+                  if extra_env:
+                      env.update(extra_env)
                   res = subprocess.run(["bash", "-c", tc_script], cwd=repo_dir, env=env, capture_output=True, text=True)
                   return res, log_file.read_text(encoding="utf-8"), env_file.read_text(encoding="utf-8")
 
@@ -499,13 +502,42 @@ jobs:
               assert "flock -w 300 9" in log, log
               assert "rustup toolchain install" not in log, log
 
-              # (d) self-hosted without flock -> emits ::warning:: and still installs
+              # (d) self-hosted without flock -> emits ::warning::, uses portable mkdir lock, cleans up lock dir, and installs
               repo_d = root / "repo_d"
               repo_d.mkdir()
               res, log, gh_env = run_tc(repo_d, ".", "stable", "self-hosted", preinstalled=False, with_flock=False)
               assert res.returncode == 0, res.stdout + res.stderr
               assert "::warning::flock" in res.stdout, res.stdout
               assert "rustup toolchain install stable" in log, log
+              assert not (repo_d / "rustup_home" / ".rustup-install.lock.d").exists()
+
+              # (d2) self-hosted non-Linux (macOS) uses mkdir lock even if flock is on PATH
+              repo_d2 = root / "repo_d2"
+              repo_d2.mkdir()
+              res, log, gh_env = run_tc(repo_d2, ".", "stable", "self-hosted", preinstalled=False, with_flock=True, runner_os="macOS")
+              assert res.returncode == 0, res.stdout + res.stderr
+              assert "::warning::flock" in res.stdout, res.stdout
+              assert "flock -w" not in log, log
+              assert "rustup toolchain install stable" in log, log
+              assert not (repo_d2 / "rustup_home" / ".rustup-install.lock.d").exists()
+
+              # (d3) portable mkdir lock timeout fails closed and preserves existing lock dir
+              repo_d3 = root / "repo_d3"
+              lock_d3 = repo_d3 / "rustup_home" / ".rustup-install.lock.d"
+              lock_d3.mkdir(parents=True)
+              res, log, _ = run_tc(
+                  repo_d3,
+                  ".",
+                  "stable",
+                  "self-hosted",
+                  preinstalled=False,
+                  with_flock=False,
+                  extra_env={"RUSTUP_LOCK_TIMEOUT_SECS": "1"},
+              )
+              assert res.returncode != 0, res.stdout + res.stderr
+              assert "タイムアウト" in res.stdout + res.stderr, res.stdout + res.stderr
+              assert "rustup toolchain install" not in log, log
+              assert lock_d3.exists(), "timed-out waiter must not remove another holder's lock dir"
 
               # (e) wasm_targets step: passes --toolchain explicitly, uses flock, and skips installed target
               repo_e = root / "repo_e"
@@ -886,8 +918,22 @@ jobs:
           assert r.returncode == 0 and "Verified Author-Harness: gemini" in r.stdout, r.stdout + r.stderr
 
           # Code fence examples must be ignored (no conflict / no false match)
-          r = run_guard("Author-Harness: gemini\n\n```text\nAuthor-Harness: dsh\n```\n")
+          r = run_guard("Author-Harness: gemini\n\n```text\nAuthor-Harness: dsh\nCo-Author-Harness: invalid-alias\n```\n")
           assert r.returncode == 0 and "Verified Author-Harness: gemini" in r.stdout, r.stdout + r.stderr
+
+          # Optional Co-Author-Harness for DSH minor-fix fast-path
+          r = run_guard("Author-Harness: agy\nCo-Author-Harness: dsh\n")
+          assert r.returncode == 0 and "Verified Author-Harness: agy" in r.stdout and "Verified Co-Author-Harness: dsh" in r.stdout, r.stdout + r.stderr
+
+          r = run_guard("Author-Harness: agy\nCo-Author-Harness: dsh, claude\n")
+          assert r.returncode == 0 and "Verified Co-Author-Harness: claude, dsh" in r.stdout, r.stdout + r.stderr
+
+          assert run_guard("Author-Harness: agy\nCo-Author-Harness: bot\n", "true").returncode == 0
+          assert run_guard("Author-Harness: agy\nCo-Author-Harness: bot\n", "false").returncode != 0
+          assert run_guard("Author-Harness: agy\nCo-Author-Harness: gemini-task\n").returncode != 0
+
+          # Ensure BSD mktemp compatibility (no suffix after XXXXXX)
+          assert "XXXXXX.rs" not in run_script, "BSD mktemp does not support suffixes after XXXXXX"
 
           r = run_guard("~~~text\nAuthor-Harness: gemini\n~~~\n")
           assert r.returncode != 0, "code-fence-only declaration must fail"
@@ -964,6 +1010,122 @@ jobs:
           assert r_bad_sha.returncode != 0
 
           print("PASS: ci-drift-guard regression")
+          PY
+
+      - name: ポータビリティ（apt ガード・非対応 OS の wf-check/tesseract 縮退）回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, stat, subprocess, tempfile, yaml
+
+          def make_exec(path: pathlib.Path, content: str):
+              path.write_text(content, encoding="utf-8")
+              path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+          def link_basics(bin_dir: pathlib.Path, cmds):
+              for cmd in cmds:
+                  for d in ("/usr/bin", "/bin"):
+                      cand = pathlib.Path(d) / cmd
+                      if cand.exists():
+                          dst = bin_dir / cmd
+                          if not dst.exists():
+                              dst.symlink_to(cand)
+                          break
+
+          rust_wf = yaml.safe_load(pathlib.Path(".github/workflows/rust-gates.yml").read_text(encoding="utf-8"))
+          rust_steps = {s.get("name"): s["run"] for s in rust_wf["jobs"]["gates"]["steps"] if "run" in s}
+          val_script = rust_steps["入力値の検証"]
+          apt_script = rust_steps["追加の apt パッケージ"]
+
+          sec_wf = yaml.safe_load(pathlib.Path(".github/workflows/security-gates.yml").read_text(encoding="utf-8"))
+          sec_steps = {s.get("name"): s["run"] for s in sec_wf["jobs"]["diff-gates"]["steps"] if "run" in s}
+          wf_inst_script = sec_steps["wf-check の導入（SHA256 検証付き）"]
+          tess_inst_script = sec_steps["tesseract-ocr の導入"]
+          ocr_script = sec_steps["変更画像の OCR 補助（非ブロッキング）"]
+
+          with tempfile.TemporaryDirectory() as td:
+              root = pathlib.Path(td)
+
+              # 1. rust-gates: apt_packages on non-Linux emits ::warning:: and clears SANITIZED_APT_PACKAGES
+              gh_env = root / "gh_env_macos"
+              gh_env.write_text("", encoding="utf-8")
+              env1 = os.environ.copy()
+              env1.update({
+                  "RUST_TOOLCHAIN": "stable",
+                  "WASM_TARGETS": "",
+                  "ENV_VARS": "",
+                  "APT_PACKAGES": "file",
+                  "RUNNER_OS": "macOS",
+                  "CLIPPY_ARGS": "",
+                  "WARN_RS_BYTES": "50000",
+                  "MAX_RS_BYTES": "0",
+                  "GITHUB_ENV": str(gh_env),
+              })
+              r1 = subprocess.run(["bash", "-c", val_script], env=env1, capture_output=True, text=True)
+              assert r1.returncode == 0, r1.stdout + r1.stderr
+              assert "::warning::apt_packages" in r1.stdout, r1.stdout
+              assert "SANITIZED_APT_PACKAGES=\n" in gh_env.read_text(encoding="utf-8")
+
+              # 2. rust-gates: apt step skips cleanly when apt-get is absent (non-Debian Linux)
+              bin_non_deb = root / "bin_non_deb"
+              bin_non_deb.mkdir()
+              link_basics(bin_non_deb, ["bash", "grep", "id"])
+              env2 = os.environ.copy()
+              env2["PATH"] = str(bin_non_deb)
+              env2["SANITIZED_APT_PACKAGES"] = "file"
+              r2 = subprocess.run(["bash", "-c", apt_script], env=env2, capture_output=True, text=True)
+              assert r2.returncode == 0 and "::warning::apt-get" in r2.stdout, r2.stdout + r2.stderr
+
+              # 3. rust-gates: apt step skips sudo/apt-get when dpkg-query reports already installed
+              bin_installed = root / "bin_installed"
+              bin_installed.mkdir()
+              link_basics(bin_installed, ["bash", "grep"])
+              make_exec(bin_installed / "apt-get", "#!/usr/bin/env bash\necho 'SHOULD NOT RUN APT-GET' >&2\nexit 99\n")
+              make_exec(bin_installed / "sudo", "#!/usr/bin/env bash\necho 'SHOULD NOT RUN SUDO' >&2\nexit 99\n")
+              make_exec(bin_installed / "dpkg-query", "#!/usr/bin/env bash\necho 'install ok installed'\n")
+              env3 = os.environ.copy()
+              env3["PATH"] = str(bin_installed)
+              env3["SANITIZED_APT_PACKAGES"] = "file"
+              r3 = subprocess.run(["bash", "-c", apt_script], env=env3, capture_output=True, text=True)
+              assert r3.returncode == 0 and "already installed" in r3.stdout, r3.stdout + r3.stderr
+
+              # 4. rust-gates: apt step warns and skips when missing pkg & non-root without passwordless sudo
+              bin_nosudo = root / "bin_nosudo"
+              bin_nosudo.mkdir()
+              link_basics(bin_nosudo, ["bash", "grep"])
+              make_exec(bin_nosudo / "id", "#!/usr/bin/env bash\necho 1000\n")
+              make_exec(bin_nosudo / "apt-get", "#!/usr/bin/env bash\nexit 99\n")
+              make_exec(bin_nosudo / "dpkg-query", "#!/usr/bin/env bash\nexit 1\n")
+              make_exec(bin_nosudo / "sudo", "#!/usr/bin/env bash\nexit 1\n")
+              env4 = os.environ.copy()
+              env4["PATH"] = str(bin_nosudo)
+              env4["SANITIZED_APT_PACKAGES"] = "some-missing-pkg"
+              r4 = subprocess.run(["bash", "-c", apt_script], env=env4, capture_output=True, text=True)
+              assert r4.returncode == 0 and "::warning::root" in r4.stdout, r4.stdout + r4.stderr
+
+              # 5. security-gates: wf-check degrades cleanly on unsupported OS/arch when not preinstalled
+              bin_darwin = root / "bin_darwin"
+              bin_darwin.mkdir()
+              link_basics(bin_darwin, ["bash", "dirname"])
+              make_exec(bin_darwin / "uname", "#!/usr/bin/env bash\nif [ \"${1:-}\" = \"-s\" ]; then echo Darwin; else echo arm64; fi\n")
+              gh_out5 = root / "gh_out5"
+              gh_out5.write_text("", encoding="utf-8")
+              env5 = os.environ.copy()
+              env5["PATH"] = str(bin_darwin)
+              env5["GITHUB_OUTPUT"] = str(gh_out5)
+              r5 = subprocess.run(["bash", "-c", wf_inst_script], env=env5, capture_output=True, text=True)
+              assert r5.returncode == 0, r5.stdout + r5.stderr
+              assert "::warning::No pinned prebuilt wf-check" in r5.stdout, r5.stdout
+              assert "available=false" in gh_out5.read_text(encoding="utf-8")
+
+              # 6. security-gates: tesseract-ocr install and OCR step degrade cleanly without apt-get/sudo/tesseract
+              r6 = subprocess.run(["bash", "-c", tess_inst_script], env={"PATH": str(bin_nosudo)}, capture_output=True, text=True)
+              assert r6.returncode == 0 and "::warning::" in r6.stdout, r6.stdout + r6.stderr
+              r7 = subprocess.run(["bash", "-c", ocr_script], env={"PATH": str(bin_nosudo), "IMGS": "a.png"}, capture_output=True, text=True)
+              assert r7.returncode == 0 and "::warning::tesseract" in r7.stdout, r7.stdout + r7.stderr
+
+          print("PASS: portability (apt guards & non-Linux/non-root degradation) regression")
           PY
 
   gates-windows:

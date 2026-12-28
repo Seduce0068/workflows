@@ -98,7 +98,8 @@ jobs:
   `CARGO_INCREMENTAL=0` を渡す。
 - 秘密情報は渡さない（`secrets` は使わず、入力は `with` のみ）。
 - ツールチェーン指定は共有 `RUSTUP_HOME` での並列ジョブ競合を防ぐため `rustup default` を使用せず `$GITHUB_ENV` の `RUSTUP_TOOLCHAIN` で行う。優先順位は「`rust_toolchain` に既定の `stable` 以外を明示した場合は入力優先、既定 `stable` のままリポジトリ（`working_directory` からリポジトリルートまで親方向へ探索。リポジトリ外は失敗）に `rust-toolchain(.toml)` がある場合はファイル優先（その実効ツールチェーンを自動解決して導入確認）」となる。
-- `self-hosted` ランナーでは、ツールチェーンおよび `wasm_targets` の導入判定〜追加を `${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock` 上の `flock -w 300` で直列化する（`util-linux` の `flock` が無い環境では `::warning::` を出力して非ロック実行）。共有 `RUSTUP_HOME` は runner / systemd ユニットで設定し、`RUSTUP_TOOLCHAIN` は`rust-toolchain(.toml)` との競合（不一致時は fail-closed）を避けるため runner 側で固定せず`rust_toolchain` 入力で指定する。`env_vars` での `RUSTUP_HOME` / `RUSTUP_TOOLCHAIN` 指定は禁止（大文字小文字を問わず入力検証段階で fail-closed）。`rust-toolchain(.toml)` の TOML 解析には Python 3.11+（`tomllib`）または `tomli` が必要で、`[toolchain]` で `channel` を省略したファイルも fail-closed となる。
+- `apt_packages` は Debian/Ubuntu Linux ランナーでのみ適用され、非 Linux ランナー・非 Debian Linux（`apt-get` 不在）・root / パスワードなし `sudo` 不在環境では警告を出して自動導入をスキップする（導入済みパッケージは `dpkg-query` で事前判定し、不要な `sudo apt-get` を回避する）。
+- `self-hosted` ランナーでは、ツールチェーンおよび `wasm_targets` の導入判定〜追加を Linux では `${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock` 上の `flock -w 300` で、非 Linux や `flock` 不在環境では `mkdir` ベースのポータブルロック（`${RUSTUP_HOME:-$HOME/.rustup}/.rustup-install.lock.d`、最大 300 秒待機）で直列化する。共有 `RUSTUP_HOME` は runner / systemd ユニットで設定し、`RUSTUP_TOOLCHAIN` は `rust-toolchain(.toml)` との競合（不一致時は fail-closed）を避けるため runner 側で固定せず `rust_toolchain` 入力で指定する。`env_vars` での `RUSTUP_HOME` / `RUSTUP_TOOLCHAIN` 指定は禁止（大文字小文字を問わず入力検証段階で fail-closed）。`rust-toolchain(.toml)` の TOML 解析には Python 3.11+（`tomllib`）または `tomli`（`python3` / `python` を自動探索）が必要で、`[toolchain]` で `channel` を省略したファイルも fail-closed となる。
 
 ## secret-gates.yml
 
@@ -203,7 +204,8 @@ jobs:
 ### 運用メモ
 
 - `inputs.mode` が `diff` / `full` 以外の値のときは `validate-inputs` ジョブがエラー終了する（fail-closed）。
-- 変更画像の OCR 補助は `tesseract-ocr` 導入を含めて `runner.os == 'Linux'` のときのみ実行され、非ブロッキング（警告と `$GITHUB_STEP_SUMMARY` への出力のみ）。
+- `wf-check` は `PATH` 上に事前導入済みであればそれを再利用し、未導入時は Linux `x86_64` のピン留め済みリリースバイナリを SHA256 検証付きで取得する。公式バイナリ未提供の OS/アーキテクチャでは警告を出して `wf-check` ステップをスキップする（強制したい場合は `PATH` に事前導入するか Linux `x86_64` ランナーを使用する）。
+- 変更画像の OCR 補助は `tesseract-ocr` 導入を含めて `runner.os == 'Linux'` のときのみ実行され、非 Debian 環境や root / パスワードなし `sudo` 不在環境では自動導入をスキップして非ブロッキングで継続する（警告と `$GITHUB_STEP_SUMMARY` への出力のみ）。
 
 ## pr-harness-guard.yml
 
@@ -212,6 +214,11 @@ jobs:
 
 許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
 モデル名や実行環境は混ぜず、`Author-Model:` や `Author-Env:` など別行へ分離する。
+
+### DSH minor-fix fast-path 運用メモ
+
+- **DSH が小規模修正 PR を新規作成する場合**: 独立行 `Author-Harness: dsh` を記載し、別ハーネス（`agy` / `opencode` / `human` 等）が差分レビューと承認・マージを行う（自己承認・自己マージ禁止）。
+- **他ハーネス作成 PR に DSH（または別ハーネス）が軽微修正コミットを追加する場合**: 元の `Author-Harness: <primary>` 行は単一のまま維持し、必要に応じて独立行 `Co-Author-Harness: <token>`（カンマ区切り・複数行可）で追加貢献ハーネスを記録できる。`Co-Author-Harness:` は任意（省略時は完全後方互換）で、記載された場合のみ `Author-Harness:` と同じ正規トークン集合で検証する。
 
 呼び出し例:
 
@@ -246,11 +253,11 @@ jobs:
 
 非 Rust ファイル種別を対象とした共通の構文・静的解析ゲート。PR/push 向けの差分検査（`mode: diff`、既定）と、定期監査・手動実行向けの全ファイル検査（`mode: full`）を提供する。該当拡張子のファイルが存在し、かつ有効な項目のみを実行する。
 
-1. **Markdown (`.md`)**: `rumdl check`（GitHub Releases からバイナリを取得し `.sha256` 検証。リポジトリに `.rumdl.toml` / `.markdownlint.*` があれば自動尊重、不在時は `--disable MD013,MD024`）
-2. **Shell (`.sh`)**: `bash -n` + `shellcheck -S warning`
-3. **Python (`.py`)**: `python3` `py_compile`（一時ディレクトリ出力により `__pycache__` 非汚染）
+1. **Markdown (`.md`)**: `rumdl check`（OS/アーキテクチャ自動判定で GitHub Releases からバイナリを取得し `.sha256` 検証。リポジトリに `.rumdl.toml` / `.markdownlint.*` があれば自動尊重、不在時は `--disable MD013,MD024`）
+2. **Shell (`.sh`)**: `bash -n` + `shellcheck -S warning`（`shellcheck` 不在環境では警告を出して `bash -n` のみ実行）
+3. **Python (`.py`)**: `python3` / `python` による `py_compile`（一時ディレクトリ出力により `__pycache__` 非汚染）
 4. **JS / MJS (`.js`, `.mjs`)**: `node --check`
-5. **GitHub Actions (`.github/workflows/*.yml`, `*.yaml`)**: `actionlint`（GitHub Releases からバイナリを取得し `checksums.txt` で SHA256 検証）
+5. **GitHub Actions (`.github/workflows/*.yml`, `*.yaml`)**: `actionlint`（OS/アーキテクチャ自動判定で GitHub Releases からバイナリを取得し `checksums.txt` で SHA256 検証）
 
 呼び出し例:
 
