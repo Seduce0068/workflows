@@ -299,6 +299,63 @@ jobs:
 - `inputs.mode` が `diff` / `full` 以外の値のときは `validate-inputs` ジョブがエラー終了する（fail-closed）。
 - `self-test.yml` で YAML / bash 構文・SHA ピン留め・ファイル収集・Python / JS / Shell 回帰テストを実行し、PR 時は `lint-gates-diff` ジョブで自身に対して `rumdl` と `actionlint` を実行する。
 
+## non-rust-script-guard.yml
+
+新規追加された非 Rust スクリプトを検出するラチェット検査ゲート。PR 差分のうち
+追加ファイル（`git diff --diff-filter=A --name-only <base>...<head>`）だけを対象にし、
+既存ファイルは検査しないため、既存リポジトリへ段階導入できる。
+
+対象拡張子（大文字小文字を無視）: `.py`, `.sh`, `.bash`, `.zsh`, `.bat`, `.cmd`, `.ps1`, `.psm1`
+
+例外はリポジトリ内の `.github/non-rust-allowlist.txt` に記載する。1 行 1 パスで、
+`#` から行末までコメントとして無視し、空行も無視する。各行はパスの完全一致またはプレフィックス一致で判定する
+（ディレクトリ単位で許可する場合は末尾に `/` を付ける）。Allowlist ファイルが無い場合は例外なしとして判定する。
+
+呼び出し例（[examples/non-rust-script-guard-caller.yml](examples/non-rust-script-guard-caller.yml) も参照）:
+
+```yaml
+permissions:
+  contents: read
+
+concurrency:
+  group: non-rust-script-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  non-rust-script-guard:
+    if: github.event_name == 'pull_request'
+    uses: Seduce0068/workflows/.github/workflows/non-rust-script-guard.yml@v1
+```
+
+Allowlist の記述例:
+
+```text
+# 意図的に残す既存スクリプト
+scripts/legacy/one-off.py
+
+# ディレクトリ配下をまとめて許可（プレフィックス一致）
+tools/generated/
+```
+
+### 入力
+
+| 名前 | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `base_sha` | string | `""` | 比較元 SHA（未指定時は PR base / push before から自動判定） |
+| `head_sha` | string | `""` | 比較先 SHA（未指定時は PR head / `github.sha`） |
+| `allowlist_path` | string | `.github/non-rust-allowlist.txt` | 例外許可リストのリポジトリ内パス |
+| `runner` | string | `""` | 実行するランナー（未指定時は `vars.CI_RUNNER`、それも未設定なら `ubuntu-latest`） |
+| `timeout_minutes` | number | `5` | ジョブのタイムアウト（分） |
+
+### 運用メモ
+
+- ランナーは `inputs.runner` → `vars.CI_RUNNER` → `ubuntu-latest` の優先順位で解決する。
+  既定を `ubuntu-latest` にしているのは公開リポジトリのセルフホスト前提なし環境との互換のため。
+- 比較範囲を特定できない場合（base / head が不正、共通祖先なし等）は fail-closed で失敗する。
+- このワークフロー自身は `workflow_call` と `pull_request` で起動でき、提供側リポジトリでは
+  新規追加スクリプトの回帰テストを `self-test.yml` で実行する。
+- 本リポジトリの `examples/` に呼び出し側ワークフローの例を置いている。
+
 ## 公開リポジトリの注意
 
 - このリポジトリは public。シークレット、個人情報、内部 URL を置かない。
@@ -336,3 +393,4 @@ GitHub Actions 以外の CI（GitLab CI / Azure DevOps 等）やローカル検�
 | `security-gates.yml` | `git diff` に対する PII / 内部ドメイン正規表現チェック・`betterleaks` 差分スキャン・画像 OCR 検査、および `git log --format='%H %ae %ce'` の author/committer noreply メール確認 |
 | `lint-gates.yml` | `rumdl check .`（`.md`）、`bash -n` + `shellcheck -S warning`（`.sh`）、`python3 -m py_compile`（`.py`）、`node --check`（`.js`/`.mjs`）、`actionlint`（`.github/workflows/*.yml`） |
 | `pr-harness-guard.yml` | PR 本文に独立行 `Author-Harness: <harness>` があること、および作成ハーネス自身が承認・マージしないことのレビュー確認 |
+| `non-rust-script-guard.yml` | `git diff --diff-filter=A --name-only <base>...<head>` で追加ファイルを列挙し、`.py`/`.sh`/`.bash`/`.zsh`/`.bat`/`.cmd`/`.ps1`/`.psm1` が `.github/non-rust-allowlist.txt` に一致しない場合に失敗させる |

@@ -1,0 +1,160 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（新規追加された非 Rust スクリプトのラチェット検査ゲート）。
+#
+# PR / workflow_call のコミット範囲で新規追加（git diff --diff-filter=A）された
+# 非 Rust スクリプト（.py/.sh/.bash/.zsh/.bat/.cmd/.ps1/.psm1、拡張子は大文字小文字を無視）を検出し、
+# .github/non-rust-allowlist.txt に記載されたパス（完全一致またはプレフィックス、
+# # コメント・空行は無視）以外を fail-closed で拒否する。既存ファイルは対象外とし、
+# 既存リポジトリへ段階導入できるようにする。
+# 呼び出し側からは次のように参照する:
+#   uses: Seduce0068/workflows/.github/workflows/non-rust-script-guard.yml@v1
+# 入力の一覧と利用例は README.md および examples/non-rust-script-guard-caller.yml を参照。
+name: Non-Rust script guard
+
+on:
+  workflow_call:
+    inputs:
+      base_sha:
+        description: "比較元 SHA（未指定時は PR base / push before から自動判定）"
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: "比較先 SHA（未指定時は PR head / github.sha）"
+        required: false
+        type: string
+        default: ""
+      allowlist_path:
+        description: "例外許可リストのリポジトリ内パス"
+        required: false
+        type: string
+        default: ".github/non-rust-allowlist.txt"
+      runner:
+        description: "実行するランナー（未指定時は vars.CI_RUNNER、それも未設定なら ubuntu-latest）"
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 5
+  pull_request:
+
+jobs:
+  check-added-scripts:
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout_minutes || 5 }}
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト（全履歴）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: コミット範囲の決定
+        id: range
+        shell: bash
+        env:
+          INPUT_BASE: ${{ inputs.base_sha }}
+          INPUT_HEAD: ${{ inputs.head_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CUR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha_re='^[0-9a-fA-F]{7,40}$'
+          HEAD="${INPUT_HEAD:-${PR_HEAD:-$CUR_SHA}}"
+          if [ -z "$HEAD" ]; then
+            echo "::error::比較先 SHA を特定できません" >&2
+            exit 1
+          fi
+          if [[ ! "$HEAD" =~ $sha_re ]] || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
+            echo "::error::指定された head_sha が不正または解決できません: ${HEAD}" >&2
+            exit 1
+          fi
+          BASE="${INPUT_BASE:-${PR_BASE}}"
+          if [ -n "$BASE" ]; then
+            if [[ ! "$BASE" =~ $sha_re ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+              echo "::error::指定された base_sha が不正または解決できません: ${BASE}" >&2
+              exit 1
+            fi
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && [[ "$PUSH_BEFORE" =~ $sha_re ]] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            BASE="$PUSH_BEFORE"
+          else
+            echo "::error::比較範囲を特定できません（base_sha / PR base / push before のいずれも解決できません）" >&2
+            exit 1
+          fi
+          if ! git merge-base "$BASE" "$HEAD" >/dev/null 2>&1; then
+            echo "::error::base と head に共通の祖先がありません: ${BASE}...${HEAD}" >&2
+            exit 1
+          fi
+          echo "base=${BASE}" >> "$GITHUB_OUTPUT"
+          echo "head=${HEAD}" >> "$GITHUB_OUTPUT"
+
+      - name: 新規追加非 Rust スクリプトの検査（ラチェット）
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base }}
+          HEAD_SHA: ${{ steps.range.outputs.head }}
+          ALLOWLIST_PATH: ${{ inputs.allowlist_path || '.github/non-rust-allowlist.txt' }}
+        run: |
+          set -euo pipefail
+          allowlist_path="${ALLOWLIST_PATH:-.github/non-rust-allowlist.txt}"
+          allowlist_entries=()
+          if [ -f "$allowlist_path" ]; then
+            while IFS= read -r raw || [ -n "$raw" ]; do
+              raw="${raw%$'\r'}"
+              entry="$(printf '%s' "$raw" | sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              case "$entry" in
+                '') continue ;;
+              esac
+              entry="${entry#./}"
+              allowlist_entries+=("$entry")
+            done < "$allowlist_path"
+          fi
+
+          is_allowed() {
+            local path="$1" entry
+            if [ "${#allowlist_entries[@]}" -gt 0 ]; then
+              for entry in "${allowlist_entries[@]}"; do
+                if [ "$path" = "$entry" ] || [[ "$path" == "$entry"* ]]; then
+                  return 0
+                fi
+              done
+            fi
+            return 1
+          }
+
+          is_non_rust_script() {
+            local lower
+            lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+            case "$lower" in
+              *.py|*.sh|*.bash|*.zsh|*.bat|*.cmd|*.ps1|*.psm1) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          added_files="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false git diff --diff-filter=A --name-only "$BASE_SHA...$HEAD_SHA")"
+          violations=0
+          checked=0
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            if ! is_non_rust_script "$path"; then
+              continue
+            fi
+            checked=$((checked + 1))
+            if is_allowed "$path"; then
+              echo "::notice file=${path}::allowlist により許可された新規非 Rust スクリプト: ${path}"
+            else
+              echo "::error file=${path}::新規追加された非 Rust スクリプトは禁止されています（${path}）。Rust 実装へ置き換えるか、意図的な例外を ${allowlist_path} に追記してください。"
+              violations=$((violations + 1))
+            fi
+          done <<< "$added_files"
+          if [ "$violations" -gt 0 ]; then
+            echo "::error::新規追加された非 Rust スクリプトを ${violations} 件検出しました。"
+            exit 1
+          fi
+          echo "PASS: 新規追加された非 Rust スクリプトはありません（対象 ${checked} 件は allowlist で許可済み）。"
