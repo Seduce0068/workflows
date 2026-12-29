@@ -1,4 +1,4 @@
-# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml / lint-gates.yml / pr-harness-guard.yml 自体の回帰テスト。
+# 再利用可能ワークフロー rust-gates.yml / secret-gates.yml / security-gates.yml / lint-gates.yml / pr-harness-guard.yml / non-rust-script-guard.yml 自体の回帰テスト。
 # fixtures/hello で固定ゲート・apt・wasm・env_vars・audit を、
 # fixtures/clippy-args で clippy_args を検証し、
 # security-gates-regression / security-gates-diff で全ワークフローの構文・正規表現・差分ゲートを検証する。
@@ -99,6 +99,8 @@ jobs:
                   assert "check-author-harness" in data["jobs"], "missing job: check-author-harness"
               if wf_path.name == "ci-drift-guard.yml":
                   assert "check-ci-drift" in data["jobs"], "missing job: check-ci-drift"
+              if wf_path.name == "non-rust-script-guard.yml":
+                  assert "check-added-scripts" in data["jobs"], "missing job: check-added-scripts"
 
               for job_name, job in data["jobs"].items():
                   job_uses = job.get("uses")
@@ -955,6 +957,166 @@ jobs:
               assert rb.returncode != 0, f"expected failure for: {bad!r}"
 
           print("PASS: pr-harness-guard regression")
+          PY
+
+      - name: non-rust-script-guard.yml のラチェット検査回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, yaml
+
+          wf = yaml.safe_load(pathlib.Path(".github/workflows/non-rust-script-guard.yml").read_text(encoding="utf-8"))
+          job = wf["jobs"]["check-added-scripts"]
+          expected_runs_on = "$" + "{{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}"
+          assert job["runs-on"] == expected_runs_on, job["runs-on"]
+          on_block = next(v for k, v in wf.items() if k is True or k == "on")
+          assert "workflow_call" in on_block and "pull_request" in on_block, on_block
+          steps = {s.get("name"): s for s in job["steps"]}
+          range_script = steps["コミット範囲の決定"]["run"]
+          guard_script = steps["新規追加非 Rust スクリプトの検査（ラチェット）"]["run"]
+
+          def run_guard(repo, base, head, allowlist_path=".github/non-rust-allowlist.txt"):
+              env = os.environ.copy()
+              env.update({
+                  "BASE_SHA": base,
+                  "HEAD_SHA": head,
+                  "ALLOWLIST_PATH": allowlist_path,
+              })
+              return subprocess.run(["bash", "-c", guard_script], cwd=repo, env=env, capture_output=True, text=True)
+
+          def run_range(repo, **overrides):
+              out = repo / "range-output"
+              if out.exists():
+                  out.unlink()
+              env = os.environ.copy()
+              env.update({
+                  "INPUT_BASE": "",
+                  "INPUT_HEAD": "",
+                  "PR_BASE": "",
+                  "PR_HEAD": "",
+                  "PUSH_BEFORE": "",
+                  "CUR_SHA": "",
+                  "GITHUB_OUTPUT": str(out),
+              })
+              env.update(overrides)
+              r = subprocess.run(["bash", "-c", range_script], cwd=repo, env=env, capture_output=True, text=True)
+              return r, out.read_text(encoding="utf-8") if out.exists() else ""
+
+          with tempfile.TemporaryDirectory() as td:
+              repo = pathlib.Path(td)
+              subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+              subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+
+              def commit(message):
+                  subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+                  subprocess.run(["git", "commit", "--quiet", "-m", message], cwd=repo, check=True)
+                  return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+              (repo / "existing.py").write_text("print('existing')\n", encoding="utf-8")
+              (repo / "keep.sh").write_text("#!/bin/sh\necho keep\n", encoding="utf-8")
+              base = commit("base")
+
+              target_files = [
+                  "scripts/a.py",
+                  "scripts/B.PY",
+                  "scripts/c.sh",
+                  "scripts/d.bash",
+                  "scripts/e.zsh",
+                  "scripts/f.bat",
+                  "scripts/g.cmd",
+                  "scripts/H.Ps1",
+                  "scripts/i.psm1",
+                  "scripts/日本語.py",
+              ]
+              non_target_files = [
+                  "src/lib.rs",
+                  "docs/readme.md",
+                  "notes.txt",
+                  "scripts/not_script.py.bak",
+                  "scripts/readme.PY.txt",
+              ]
+              for rel in target_files + non_target_files:
+                  path = repo / rel
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_text("content\n", encoding="utf-8")
+              (repo / "existing.py").write_text("print('changed')\n", encoding="utf-8")
+              (repo / "keep.sh").write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+              bad_head = commit("add scripts")
+
+              # 1. 対象拡張子（大文字小文字無視）の新規追加は全件失敗し、非対象・既存変更は検出しない
+              r_bad = run_guard(repo, base, bad_head)
+              assert r_bad.returncode != 0, r_bad.stdout + r_bad.stderr
+              assert r_bad.stdout.count("::error file=") == len(target_files), r_bad.stdout
+              for rel in target_files:
+                  assert f"::error file={rel}::" in r_bad.stdout, r_bad.stdout
+              for rel in ["existing.py", "keep.sh"] + non_target_files:
+                  assert f"::error file={rel}::" not in r_bad.stdout, r_bad.stdout
+              assert "::notice file=" not in r_bad.stdout, r_bad.stdout
+
+              # 2. allowlist の完全一致・ディレクトリ/文字列プレフィックス・コメント/空行処理
+              subprocess.run(["git", "checkout", "--quiet", "-b", "allowed", base], cwd=repo, check=True)
+              allowlist = (
+                  "# comment line\n"
+                  "\n"
+                  "  allowed/exact.py  \n"
+                  "allowed/dir/\n"
+                  "generated_prefix\n"
+                  "allowed/inline.py # temporary exception\n"
+                  "  # indented comment\n"
+              )
+              (repo / ".github").mkdir(parents=True, exist_ok=True)
+              (repo / ".github" / "non-rust-allowlist.txt").write_text(allowlist, encoding="utf-8")
+              allowed_files = [
+                  "allowed/exact.py",
+                  "allowed/dir/nested.Sh",
+                  "generated_prefix_tool.psm1",
+                  "allowed/inline.py",
+              ]
+              for rel in allowed_files:
+                  path = repo / rel
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_text("content\n", encoding="utf-8")
+              allowed_head = commit("add allowlisted scripts")
+              r_allowed = run_guard(repo, base, allowed_head)
+              assert r_allowed.returncode == 0, r_allowed.stdout + r_allowed.stderr
+              assert "::error" not in r_allowed.stdout, r_allowed.stdout
+              assert r_allowed.stdout.count("::notice file=") == len(allowed_files), r_allowed.stdout
+
+              # 3. 非対象ファイルのみの追加は allowlist 不在でも成功する
+              subprocess.run(["git", "checkout", "--quiet", "-b", "clean", base], cwd=repo, check=True)
+              for rel in ("docs/guide.md", "src/util.rs"):
+                  path = repo / rel
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_text("content\n", encoding="utf-8")
+              clean_head = commit("add non-target files")
+              r_clean = run_guard(repo, base, clean_head)
+              assert r_clean.returncode == 0, r_clean.stdout + r_clean.stderr
+              assert "対象 0 件" in r_clean.stdout, r_clean.stdout
+
+              # 4. コミット範囲決定は入力優先・PR/push フォールバック・fail-closed を満たす
+              r_range, lines = run_range(repo, PR_BASE=base, PR_HEAD=bad_head, CUR_SHA=bad_head)
+              assert r_range.returncode == 0 and lines == f"base={base}\nhead={bad_head}\n", r_range.stdout + r_range.stderr
+              r_input, lines = run_range(
+                  repo,
+                  INPUT_BASE=base,
+                  INPUT_HEAD=bad_head,
+                  PR_BASE="0" * 40,
+                  PR_HEAD="1" * 40,
+                  CUR_SHA="2" * 40,
+              )
+              assert r_input.returncode == 0 and lines == f"base={base}\nhead={bad_head}\n", r_input.stdout + r_input.stderr
+              r_push, lines = run_range(repo, PUSH_BEFORE=base, CUR_SHA=bad_head)
+              assert r_push.returncode == 0 and lines == f"base={base}\nhead={bad_head}\n", r_push.stdout + r_push.stderr
+              r_missing, _ = run_range(repo, CUR_SHA=bad_head)
+              assert r_missing.returncode != 0 and "比較範囲を特定できません" in r_missing.stdout + r_missing.stderr
+              r_bad_head, _ = run_range(repo, INPUT_BASE=base, INPUT_HEAD="not-a-sha", CUR_SHA=bad_head)
+              assert r_bad_head.returncode != 0 and "head_sha" in r_bad_head.stdout + r_bad_head.stderr
+              r_bad_base, _ = run_range(repo, INPUT_BASE="deadbeef", INPUT_HEAD=bad_head)
+              assert r_bad_base.returncode != 0 and "base_sha" in r_bad_base.stdout + r_bad_base.stderr
+
+          print("PASS: non-rust-script-guard ratchet regression")
           PY
 
       - name: ci-drift-guard.yml の回帰テスト

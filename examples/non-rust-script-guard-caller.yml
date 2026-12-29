@@ -1,0 +1,19 @@
+# Example: call the non-Rust script ratchet guard from a repository CI workflow.
+# Copy this workflow into .github/workflows/ci.yml and replace `@v1` with a
+# full 40-char commit SHA for production supply-chain pinning.
+name: Non-Rust script guard caller
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: non-rust-script-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  non-rust-script-guard:
+    uses: Seduce0068/workflows/.github/workflows/non-rust-script-guard.yml@v1
+    # ランナー上書きの優先順位: inputs.runner (with:) > vars.CI_RUNNER > ubuntu-latest
