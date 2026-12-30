@@ -61,6 +61,16 @@ jobs:
     with:
       mode: diff
 
+  repo-hygiene-self-test:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/repo-hygiene.yml
+    with:
+      enable_secret_gates: false
+      enable_lint_gates: false
+      enable_pr_harness_guard: true
+      enable_non_rust_script_guard: false
+      enable_ci_drift_guard: false
+
   security-gates-regression:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -101,6 +111,10 @@ jobs:
                   assert "check-ci-drift" in data["jobs"], "missing job: check-ci-drift"
               if wf_path.name == "non-rust-script-guard.yml":
                   assert "check-added-scripts" in data["jobs"], "missing job: check-added-scripts"
+              if wf_path.name == "repo-hygiene.yml":
+                  for job_name in ("secret-gates", "lint-gates", "pr-harness-guard", "non-rust-script-guard", "ci-drift-guard"):
+                      assert job_name in data["jobs"], f"missing job in repo-hygiene.yml: {job_name}"
+                      assert data["jobs"][job_name].get("uses") == f"./.github/workflows/{job_name}.yml", f"unexpected uses for {job_name}"
 
               for job_name, job in data["jobs"].items():
                   job_uses = job.get("uses")

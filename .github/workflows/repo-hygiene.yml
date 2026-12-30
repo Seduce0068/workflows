@@ -1,0 +1,120 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（軽量衛生ゲート統合ファサード）。
+#
+# secret-gates / lint-gates / pr-harness-guard / non-rust-script-guard / ci-drift-guard の
+# 5 本を 1 つのエントリポイントから呼び出せるように統合する。
+# - 各ゲートは同一コミット内の `./.github/workflows/*.yml` へ委譲し、並列ジョブとして実行する。
+# - 権限・定期実行要件が異なる security-gates.yml および言語固有の rust-gates.yml /
+#   release-wf-check.yml は分離維持する。
+# 呼び出し側からは次のように参照する:
+#   uses: Seduce0068/workflows/.github/workflows/repo-hygiene.yml@v1
+name: Repo hygiene
+
+on:
+  workflow_call:
+    inputs:
+      enable_secret_gates:
+        description: "Betterleaks シークレットスキャン（secret-gates.yml）を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_lint_gates:
+        description: "非 Rust 静的解析ゲート（lint-gates.yml）を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_pr_harness_guard:
+        description: "PR 本文の Author-Harness 検証（pr-harness-guard.yml）を有効にする"
+        required: false
+        type: boolean
+        default: true
+      enable_non_rust_script_guard:
+        description: "独立ラチェット型の非 Rust スクリプト禁止ゲート（non-rust-script-guard.yml）を有効にする"
+        required: false
+        type: boolean
+        default: false
+      enable_ci_drift_guard:
+        description: "ワークフローのランナー・SHA 固定ドリフト検査（ci-drift-guard.yml）を有効にする"
+        required: false
+        type: boolean
+        default: false
+      lint_mode:
+        description: "lint-gates.yml の実行モード（diff または full）"
+        required: false
+        type: string
+        default: diff
+      enable_non_rust_guard_in_lint:
+        description: "lint-gates.yml 内の非 Rust スクリプト禁止チェックを有効にする"
+        required: false
+        type: boolean
+        default: true
+      allow_bot:
+        description: "pr-harness-guard.yml で 'bot' トークンを許可するか"
+        required: false
+        type: boolean
+        default: true
+      non_rust_allowlist_path:
+        description: "non-rust-script-guard.yml の例外許可リストパス"
+        required: false
+        type: string
+        default: ".github/non-rust-allowlist.txt"
+      allow_ubuntu_latest:
+        description: "ci-drift-guard.yml で runs-on: ubuntu-latest を許容するか"
+        required: false
+        type: boolean
+        default: false
+      expected_workflows_sha:
+        description: "ci-drift-guard.yml で期待する Seduce0068/workflows の 40 桁 SHA（空文字でスキップ）"
+        required: false
+        type: string
+        default: ""
+      runner:
+        description: "各ゲートで使用する共通ランナー"
+        required: false
+        type: string
+        default: ubuntu-26.04
+      environment:
+        description: "secret-gates.yml に付与する GitHub Environment 名（任意）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  secret-gates:
+    if: ${{ inputs.enable_secret_gates }}
+    uses: ./.github/workflows/secret-gates.yml
+    with:
+      runner: ${{ inputs.runner }}
+      environment: ${{ inputs.environment }}
+
+  lint-gates:
+    if: ${{ inputs.enable_lint_gates }}
+    uses: ./.github/workflows/lint-gates.yml
+    with:
+      mode: ${{ inputs.lint_mode }}
+      enable_non_rust_guard: ${{ inputs.enable_non_rust_guard_in_lint }}
+      runner: ${{ inputs.runner }}
+
+  pr-harness-guard:
+    if: ${{ inputs.enable_pr_harness_guard && github.event_name == 'pull_request' }}
+    uses: ./.github/workflows/pr-harness-guard.yml
+    with:
+      allow_bot: ${{ inputs.allow_bot }}
+      runner: ${{ inputs.runner }}
+
+  non-rust-script-guard:
+    if: ${{ inputs.enable_non_rust_script_guard }}
+    uses: ./.github/workflows/non-rust-script-guard.yml
+    with:
+      allowlist_path: ${{ inputs.non_rust_allowlist_path }}
+      runner: ${{ inputs.runner }}
+
+  ci-drift-guard:
+    if: ${{ inputs.enable_ci_drift_guard }}
+    uses: ./.github/workflows/ci-drift-guard.yml
+    with:
+      allow_ubuntu_latest: ${{ inputs.allow_ubuntu_latest }}
+      expected_workflows_sha: ${{ inputs.expected_workflows_sha }}
+      runner: ${{ inputs.runner }}
