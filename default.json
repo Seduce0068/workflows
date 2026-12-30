@@ -93,10 +93,20 @@
       "ignoreUnstable": true
     },
     {
-      "description": "GitHub Actions（Seduce0068/workflows 含む）の digest/patch/minor を自動マージ",
+      "description": "GitHub Actions の digest/patch/minor を自動マージ",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["digest", "patch", "minor"],
       "groupName": "github-actions (non-major)",
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Seduce0068/workflows の SHA ピン更新を週次バッチにまとめて自動マージ（日次同期ノイズを抑制）",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["/^Seduce0068\\/workflows(?:\\/.*)?$/"],
+      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "groupName": "seduce0068-workflows",
+      "schedule": ["before 6am on monday"],
       "automerge": true,
       "automergeType": "pr"
     },

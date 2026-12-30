@@ -364,9 +364,31 @@ tools/generated/
 - 公開前に、利用例から内部ホスト名・アカウント名・実パスを除く。
 - GitHub Actions のログにも秘密を出さない。`set -x` や環境変数の全表示を避ける。
 
+## repo-hygiene.yml
+
+軽量衛生ゲート 5 本（`secret-gates.yml` / `lint-gates.yml` / `pr-harness-guard.yml` / `non-rust-script-guard.yml` / `ci-drift-guard.yml`）を 1 つのエントリポイントに統合した再利用可能ワークフロー（ファサード）。各ゲートは同一コミット内の `./.github/workflows/*.yml` を並列ジョブとして呼び出すため、呼び出し側は 1 箇所の SHA ピン参照に集約できる。
+
+権限・定期実行要件が異なる `security-gates.yml`、および言語固有の `rust-gates.yml` / `release-wf-check.yml` は分離維持している。
+
+呼び出し例:
+
+```yaml
+jobs:
+  hygiene:
+    uses: Seduce0068/workflows/.github/workflows/repo-hygiene.yml@v1
+    with:
+      lint_mode: diff
+```
+
+主な入力:
+
+- `enable_secret_gates`（既定 `true`）、`enable_lint_gates`（既定 `true`）、`enable_pr_harness_guard`（既定 `true`）
+- `enable_non_rust_script_guard`（既定 `false`）、`enable_ci_drift_guard`（既定 `false`）
+- `lint_mode`（既定 `diff`）、`runner`（既定 `ubuntu-26.04`）、`environment`（既定 `""`）
+
 ## ライセンス
 
-`AGPL-3.0-or-later`（[LICENSE](LICENSE) を参照）。
+`MIT`（[LICENSE](LICENSE) を参照）。
 
 ## サプライチェーン固定方針
 
@@ -378,8 +400,8 @@ tools/generated/
 
 | ティア | リポ種別 | プリセット | 含まれるゲート |
 | --- | --- | --- | --- |
-| Tier A（最小） | ドキュメント・設定中心 | [`examples/presets/docs-only.yml`](examples/presets/docs-only.yml) | `secret-gates` + `lint-gates` |
-| Tier B（標準） | 公開テンプレート・共有基盤 | [`examples/presets/template-repo.yml`](examples/presets/template-repo.yml) | Tier A + `security-gates` + `pr-harness-guard` |
+| Tier A（最小） | ドキュメント・設定中心 | [`examples/presets/docs-only.yml`](examples/presets/docs-only.yml) | `repo-hygiene`（`secret-gates` + `lint-gates`） |
+| Tier B（標準） | 公開テンプレート・共有基盤 | [`examples/presets/template-repo.yml`](examples/presets/template-repo.yml) | `repo-hygiene`（+ `pr-harness-guard`） + `security-gates` |
 | Tier C（フル） | Rust CLI / ライブラリ | [`examples/presets/rust-cli.yml`](examples/presets/rust-cli.yml) | Tier B + `rust-gates` (`audit: true`) |
 
 ## CI 非依存のローカル等価コマンド対応表
