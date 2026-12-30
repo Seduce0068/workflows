@@ -380,15 +380,31 @@ jobs:
       lint_mode: diff
 ```
 
-主な入力:
+### 入力（全 13 項目）
 
-- `enable_secret_gates`（既定 `true`）、`enable_lint_gates`（既定 `true`）、`enable_pr_harness_guard`（既定 `true`）
-- `enable_non_rust_script_guard`（既定 `false`）、`enable_ci_drift_guard`（既定 `false`）
-- `lint_mode`（既定 `diff`）、`runner`（既定 `ubuntu-26.04`）、`environment`（既定 `""`）
+| 名前 | 型 | 既定 | 説明 |
+| --- | --- | --- | --- |
+| `enable_secret_gates` | boolean | `true` | `secret-gates.yml` を有効にする |
+| `enable_lint_gates` | boolean | `true` | `lint-gates.yml` を有効にする |
+| `enable_pr_harness_guard` | boolean | `true` | `pr-harness-guard.yml`（PR イベント時のみ）を有効にする |
+| `enable_non_rust_script_guard` | boolean | `false` | 独立ラチェット型の `non-rust-script-guard.yml` を有効にする |
+| `enable_ci_drift_guard` | boolean | `false` | `ci-drift-guard.yml` を有効にする |
+| `lint_mode` | string | `diff` | `lint-gates.yml` の実行モード（`diff` または `full`） |
+| `enable_non_rust_guard_in_lint` | boolean | `true` | `lint-gates.yml` 内蔵の非 Rust スクリプト禁止チェックを有効にする |
+| `allow_bot` | boolean | `true` | `pr-harness-guard.yml` で `bot` トークンを許可する |
+| `non_rust_allowlist_path` | string | `.github/non-rust-allowlist.txt` | `non-rust-script-guard.yml` 用の例外許可リストパス（`enable_non_rust_script_guard: true` 時のみ適用） |
+| `allow_ubuntu_latest` | boolean | `false` | `ci-drift-guard.yml` で `runs-on: ubuntu-latest` を許容する |
+| `expected_workflows_sha` | string | `""` | `ci-drift-guard.yml` で期待する `Seduce0068/workflows` の 40 桁 SHA（空文字でスキップ） |
+| `runner` | string | `ubuntu-26.04` | 各ゲートで使用する共通ランナー |
+| `environment` | string | `""` | `secret-gates.yml` に付与する GitHub Environment 名（任意） |
+
+### Renovate 週次バッチ化（`default.json`）
+
+共有 Renovate プリセット [`default.json`](default.json) では、`Seduce0068/workflows` 向けの SHA ピン更新を `groupName: "seduce0068-workflows"`・`schedule: ["before 6am on monday"]`（`Asia/Tokyo`）・`automerge: true` に集約し、日次の細切れ同期コミットを抑えています。
 
 ## ライセンス
 
-`MIT`（[LICENSE](LICENSE) を参照）。
+`MIT`（[LICENSE](LICENSE) および `tools/wf-check/Cargo.toml` を参照）。なお、再ライセンス前に公開済みのリリース成果物（例: `wf-check-v0.1.0`）は公開当時のライセンス条件がそのまま適用されます。
 
 ## サプライチェーン固定方針
 

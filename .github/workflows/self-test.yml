@@ -61,6 +61,16 @@ jobs:
     with:
       mode: diff
 
+  repo-hygiene-self-test:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/repo-hygiene.yml
+    with:
+      enable_secret_gates: false
+      enable_lint_gates: false
+      enable_pr_harness_guard: true
+      enable_non_rust_script_guard: false
+      enable_ci_drift_guard: false
+
   security-gates-regression:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
