@@ -77,6 +77,7 @@ jobs:
   許可し、範囲外はワークフロー冒頭で失敗する。
 - 参照はタグ `v1` にピン留めする。互換を保つ更新はタグを付け替え
   （`git tag -f v1 && git push -f origin v1`）、破壊的変更は `v2` を切る。
+- 40 桁 SHA に固定する場合は、参照先コミットに対象 reusable workflow ファイルが存在することを確認する（例: `repo-hygiene.yml` / `non-rust-script-guard.yml` は現行 v1/master HEAD `1f414990afb6a3fdc2c790806e87bce5770d1dc2` には存在するが、より古いコミットには存在しない場合がある）。
 - このリポジトリは public（2026-10-17 公開、2026-12-04 に再公開）。public・private を問わず
   どのリポジトリからも参照できる（private 提供側で必要だった Access
   設定は不要）。
