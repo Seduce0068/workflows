@@ -1,0 +1,7 @@
+# actionlint v1.7.12 (2026-03) predates Ubuntu 26.04 GA (2026-09).
+# Keep in sync with .github/workflows/lint-gates.yml fallback injection;
+# retire once upstream rhysd/actionlint adds ubuntu-26.04 / ubuntu-26.04-arm.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
