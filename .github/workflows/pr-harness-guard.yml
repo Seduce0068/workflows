@@ -3,6 +3,8 @@
 # クロスハーネスレビューにおける PR 作成元ハーネス申告（Author-Harness）を厳格検証する。
 # 呼び出し側からは次のように参照する:
 #   uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@v1
+# 呼び出し側のトリガーは必ず `on: pull_request:`（`paths` / `paths-ignore` フィルタ無し）を使うこと。
+# `pull_request_target` で呼ばれた場合はサイレント SKIPPED による素通りを防ぐため明示エラー終了する。
 # 入力の一覧は README.md を参照。
 #
 # DSH minor-fix fast-path 運用メモ:
@@ -34,7 +36,7 @@ on:
 
 jobs:
   check-author-harness:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'pull_request_target'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
@@ -43,6 +45,7 @@ jobs:
       - name: Verify Author-Harness metadata in PR body
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_BODY: ${{ github.event.pull_request.body }}
           ALLOW_BOT: ${{ inputs.allow_bot }}
         run: |
@@ -134,6 +137,13 @@ jobs:
           }
 
           fn main() {
+              if env::var("EVENT_NAME").as_deref() == Ok("pull_request_target") {
+                  println!(
+                      "::error::pull_request_target is forbidden for pr-harness-guard (prevents silent SKIPPED bypass and unsafe trigger); use 'on: pull_request' without paths/paths-ignore filters."
+                  );
+                  process::exit(1);
+              }
+
               let body = env::var("PR_BODY").unwrap_or_default();
               let allow_bot = env::var("ALLOW_BOT")
                   .unwrap_or_else(|_| "true".to_string())

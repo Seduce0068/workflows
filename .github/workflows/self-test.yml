@@ -921,13 +921,19 @@ jobs:
           wf = yaml.safe_load(pathlib.Path(".github/workflows/pr-harness-guard.yml").read_text(encoding="utf-8"))
           job = wf["jobs"]["check-author-harness"]
           assert "github.event_name == 'pull_request'" in job["if"], job["if"]
+          assert "github.event_name == 'pull_request_target'" in job["if"], job["if"]
           run_script = job["steps"][0]["run"]
 
-          def run_guard(body, allow_bot="true"):
+          def run_guard(body, allow_bot="true", event_name="pull_request"):
               env = os.environ.copy()
+              env["EVENT_NAME"] = event_name
               env["PR_BODY"] = body
               env["ALLOW_BOT"] = allow_bot
               return subprocess.run(["bash", "-c", run_script], env=env, text=True, capture_output=True)
+
+          # pull_request_target must fail closed (never silent SKIPPED)
+          r_prt = run_guard("Author-Harness: gemini\n", event_name="pull_request_target")
+          assert r_prt.returncode != 0 and "pull_request_target is forbidden" in r_prt.stdout, r_prt.stdout + r_prt.stderr
 
           # Valid canonical declaration
           r = run_guard("Author-Harness: gemini\n\n## 概要\n")
@@ -1184,6 +1190,39 @@ jobs:
           # Invalid expected_workflows_sha must fail closed
           r_bad_sha = run_case({"ci.yml": ok_wf}, "false", "not-a-sha")
           assert r_bad_sha.returncode != 0
+
+          # pr-harness-guard / repo-hygiene caller must reject pull_request_target and paths/paths-ignore
+          hg_ok = (
+              "name: hg\non:\n  pull_request:\n    types: [opened, edited, synchronize, reopened]\n"
+              f"jobs:\n  hg:\n    uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@{sha_a}\n"
+          )
+          assert run_case({"hg.yml": hg_ok}, "false", sha_a).returncode == 0
+
+          hg_prt = hg_ok.replace("pull_request:", "pull_request_target:")
+          r_hg_prt = run_case({"hg.yml": hg_prt}, "false", sha_a)
+          assert r_hg_prt.returncode != 0 and "pull_request_target is forbidden" in r_hg_prt.stdout
+
+          hg_paths = (
+              "name: hg\non:\n  pull_request:\n    paths: ['src/**']\n"
+              f"jobs:\n  hg:\n    uses: Seduce0068/workflows/.github/workflows/pr-harness-guard.yml@{sha_a}\n"
+          )
+          r_hg_paths = run_case({"hg.yml": hg_paths}, "false", sha_a)
+          assert r_hg_paths.returncode != 0 and "on.pull_request.paths is forbidden" in r_hg_paths.stdout
+
+          hyg_paths_ignore = (
+              "name: hyg\non:\n  pull_request:\n    paths-ignore: ['docs/**']\n"
+              f"jobs:\n  hyg:\n    uses: Seduce0068/workflows/.github/workflows/repo-hygiene.yml@{sha_a}\n"
+          )
+          r_hyg_pi = run_case({"hyg.yml": hyg_paths_ignore}, "false", sha_a)
+          assert r_hyg_pi.returncode != 0 and "on.pull_request.paths-ignore is forbidden" in r_hyg_pi.stdout
+
+          # repo-hygiene with enable_pr_harness_guard: false is allowed to use paths filter
+          hyg_disabled = (
+              "name: hyg\non:\n  pull_request:\n    paths: ['docs/**']\n"
+              f"jobs:\n  hyg:\n    uses: Seduce0068/workflows/.github/workflows/repo-hygiene.yml@{sha_a}\n"
+              "    with:\n      enable_pr_harness_guard: false\n"
+          )
+          assert run_case({"hyg.yml": hyg_disabled}, "false", sha_a).returncode == 0
 
           print("PASS: ci-drift-guard regression")
           PY
