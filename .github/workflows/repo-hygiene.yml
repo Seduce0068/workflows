@@ -98,7 +98,7 @@ jobs:
       runner: ${{ inputs.runner }}
 
   pr-harness-guard:
-    if: ${{ inputs.enable_pr_harness_guard && github.event_name == 'pull_request' }}
+    if: ${{ inputs.enable_pr_harness_guard && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') }}
     uses: ./.github/workflows/pr-harness-guard.yml
     with:
       allow_bot: ${{ inputs.allow_bot }}
