@@ -213,7 +213,8 @@ jobs:
 クロスハーネスレビューにおける PR 本文の `Author-Harness:` 申告を厳格検証するゲート。
 書き出し時の表記揺れ（別名・バッククォート・箇条書き・括弧追記・複数重複競合）を CI で防止する。
 
-許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
+既定で許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
+任意入力 `extra_allowed_harnesses`（カンマ区切り）を指定すると、`Author-Harness:` / `Co-Author-Harness:` の双方で追加トークンを許可できる（ASCII 英数字・`_`・`-` のみ、小文字正規化、空要素・不正文字・`allow_bot: false` 時の `bot` 指定は fail-closed）。
 モデル名や実行環境は混ぜず、`Author-Model:` や `Author-Env:` など別行へ分離する。
 
 ### DSH minor-fix fast-path 運用メモ
@@ -252,6 +253,7 @@ jobs:
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
 | `allow_bot` | boolean | `true` | 自動生成 PR 用の `bot` トークンを許可する |
+| `extra_allowed_harnesses` | string | `""` | 既定の正規トークンに加えて追加許可するトークン（カンマ区切り、例: `copilot`） |
 | `runner` | string | `ubuntu-26.04` | 実行するランナー |
 | `timeout_minutes` | number | `5` | ジョブのタイムアウト（分） |
 
@@ -386,7 +388,7 @@ jobs:
       lint_mode: diff
 ```
 
-### 入力（全 13 項目）
+### 入力（全 14 項目）
 
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
@@ -398,6 +400,7 @@ jobs:
 | `lint_mode` | string | `diff` | `lint-gates.yml` の実行モード（`diff` または `full`） |
 | `enable_non_rust_guard_in_lint` | boolean | `true` | `lint-gates.yml` 内蔵の非 Rust スクリプト禁止チェックを有効にする |
 | `allow_bot` | boolean | `true` | `pr-harness-guard.yml` で `bot` トークンを許可する |
+| `extra_allowed_harnesses` | string | `""` | `pr-harness-guard.yml` で追加許可するトークン（カンマ区切り、例: `copilot`） |
 | `non_rust_allowlist_path` | string | `.github/non-rust-allowlist.txt` | `non-rust-script-guard.yml` 用の例外許可リストパス（`enable_non_rust_script_guard: true` 時のみ適用） |
 | `allow_ubuntu_latest` | boolean | `false` | `ci-drift-guard.yml` で `runs-on: ubuntu-latest` を許容する |
 | `expected_workflows_sha` | string | `""` | `ci-drift-guard.yml` で期待する `Seduce0068/workflows` の 40 桁 SHA（空文字でスキップ） |

@@ -924,11 +924,12 @@ jobs:
           assert "github.event_name == 'pull_request_target'" in job["if"], job["if"]
           run_script = job["steps"][0]["run"]
 
-          def run_guard(body, allow_bot="true", event_name="pull_request"):
+          def run_guard(body, allow_bot="true", event_name="pull_request", extra_allowed_harnesses=""):
               env = os.environ.copy()
               env["EVENT_NAME"] = event_name
               env["PR_BODY"] = body
               env["ALLOW_BOT"] = allow_bot
+              env["EXTRA_ALLOWED_HARNESSES"] = extra_allowed_harnesses
               return subprocess.run(["bash", "-c", run_script], env=env, text=True, capture_output=True)
 
           # pull_request_target must fail closed (never silent SKIPPED)
@@ -975,6 +976,30 @@ jobs:
           ]:
               rb = run_guard(bad)
               assert rb.returncode != 0, f"expected failure for: {bad!r}"
+
+          # extra_allowed_harnesses regression tests
+          assert run_guard("Author-Harness: copilot\n").returncode != 0, "default must reject copilot"
+          r_ex = run_guard("Author-Harness: copilot\n", extra_allowed_harnesses="copilot")
+          assert r_ex.returncode == 0 and "Verified Author-Harness: copilot" in r_ex.stdout, r_ex.stdout + r_ex.stderr
+          r_co = run_guard("Author-Harness: dsh\nCo-Author-Harness: copilot\n", extra_allowed_harnesses="copilot")
+          assert r_co.returncode == 0 and "Verified Co-Author-Harness: copilot" in r_co.stdout, r_co.stdout + r_co.stderr
+          r_uc = run_guard("Author-Harness: COPILOT\n", extra_allowed_harnesses="CoPiLoT")
+          assert r_uc.returncode == 0 and "Verified Author-Harness: copilot" in r_uc.stdout, r_uc.stdout + r_uc.stderr
+          r_multi = run_guard("Author-Harness: dsh\nCo-Author-Harness: copilot, custom_agent-1\n", extra_allowed_harnesses="copilot, Custom_Agent-1")
+          assert r_multi.returncode == 0 and "Verified Co-Author-Harness: copilot, custom_agent-1" in r_multi.stdout, r_multi.stdout + r_multi.stderr
+
+          for bad_extra in ["copilot,", ",copilot", "copilot,,claude", ",", "bad token", "copilot;rm"]:
+              r_bad = run_guard("Author-Harness: dsh\n", extra_allowed_harnesses=bad_extra)
+              assert r_bad.returncode != 0 and "Invalid extra_allowed_harnesses token" in r_bad.stdout, f"{bad_extra!r}: {r_bad.stdout} {r_bad.stderr}"
+
+          r_bot_conflict = run_guard("Author-Harness: dsh\n", allow_bot="false", extra_allowed_harnesses="bot")
+          assert r_bot_conflict.returncode != 0 and "allow_bot is false" in r_bot_conflict.stdout, r_bot_conflict.stdout + r_bot_conflict.stderr
+
+          # repo-hygiene.yml must declare and forward extra_allowed_harnesses
+          hygiene = yaml.safe_load(pathlib.Path(".github/workflows/repo-hygiene.yml").read_text(encoding="utf-8"))
+          assert "extra_allowed_harnesses" in hygiene.get("on", hygiene.get(True))["workflow_call"]["inputs"]
+          phg_call = hygiene["jobs"]["pr-harness-guard"]["with"]
+          assert phg_call.get("extra_allowed_harnesses") == "$" + "{{ inputs.extra_allowed_harnesses }}", phg_call
 
           print("PASS: pr-harness-guard regression")
           PY
