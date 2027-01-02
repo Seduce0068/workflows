@@ -111,8 +111,10 @@ jobs:
                   assert "check-ci-drift" in data["jobs"], "missing job: check-ci-drift"
               if wf_path.name == "non-rust-script-guard.yml":
                   assert "check-added-scripts" in data["jobs"], "missing job: check-added-scripts"
+              if wf_path.name == "file-size-guard.yml":
+                  assert "check-file-sizes" in data["jobs"], "missing job: check-file-sizes"
               if wf_path.name == "repo-hygiene.yml":
-                  for job_name in ("secret-gates", "lint-gates", "pr-harness-guard", "non-rust-script-guard", "ci-drift-guard"):
+                  for job_name in ("secret-gates", "lint-gates", "pr-harness-guard", "non-rust-script-guard", "ci-drift-guard", "file-size-guard"):
                       assert job_name in data["jobs"], f"missing job in repo-hygiene.yml: {job_name}"
                       assert data["jobs"][job_name].get("uses") == f"./.github/workflows/{job_name}.yml", f"unexpected uses for {job_name}"
 
@@ -1366,6 +1368,88 @@ jobs:
               assert r7.returncode == 0 and "::warning::tesseract" in r7.stdout, r7.stdout + r7.stderr
 
           print("PASS: portability (apt guards & non-Linux/non-root degradation) regression")
+          PY
+
+      - name: file-size-guard.yml のラチェット・閾値分離回帰テスト
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, yaml
+
+          wf = yaml.safe_load(pathlib.Path(".github/workflows/file-size-guard.yml").read_text(encoding="utf-8"))
+          steps = {s.get("name"): s["run"] for s in wf["jobs"]["check-file-sizes"]["steps"] if "run" in s}
+          script = steps["ファイルサイズ検査（本体/テスト分離・baseline ラチェット）"]
+
+          def run_case(files, baseline=None, env_overrides=None):
+              with tempfile.TemporaryDirectory() as td:
+                  root = pathlib.Path(td)
+                  subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                  for rel, content in files.items():
+                      p = root / rel
+                      p.parent.mkdir(parents=True, exist_ok=True)
+                      p.write_bytes(content)
+                  if baseline is not None:
+                      bp = root / ".github/file-size-baseline.tsv"
+                      bp.parent.mkdir(parents=True, exist_ok=True)
+                      bp.write_text(baseline, encoding="utf-8")
+                  subprocess.run(["git", "add", "."], cwd=root, check=True)
+                  env = os.environ.copy()
+                  env.update({
+                      "EXTENSIONS": "rs,js,ts,sh",
+                      "WARN_BYTES": "100",
+                      "MAX_BYTES": "200",
+                      "WARN_TEST_BYTES": "150",
+                      "MAX_TEST_BYTES": "0",
+                      "BASELINE_PATH": ".github/file-size-baseline.tsv",
+                      "EXCLUDE_GLOBS": "*.pb.rs,fixtures/**",
+                  })
+                  if env_overrides:
+                      env.update(env_overrides)
+                  return subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+
+          # 1. 本体上限以内は pass（早期警告なし）
+          r1 = run_case({"src/ok.rs": b"a" * 80})
+          assert r1.returncode == 0 and "::warning" not in r1.stdout, r1.stdout + r1.stderr
+
+          # 2. 本体 warn〜max は pass + ::warning
+          r2 = run_case({"src/warn.rs": b"a" * 120})
+          assert r2.returncode == 0 and "::warning" in r2.stdout, r2.stdout + r2.stderr
+
+          # 3. 本体 max 超過は fail
+          r3 = run_case({"src/big.rs": b"a" * 250})
+          assert r3.returncode != 0 and "::error" in r3.stdout, r3.stdout + r3.stderr
+
+          # 4. テストファイルは max_test_bytes=0 なら大きくても warn のみで pass
+          r4 = run_case({"tests/integration.rs": b"a" * 300, "pwa/main.test.js": b"a" * 300})
+          assert r4.returncode == 0 and "::warning" in r4.stdout, r4.stdout + r4.stderr
+
+          # 5. baseline 内は pass、baseline 超過は fail、縮小時は warning
+          r5a = run_case({"src/legacy.rs": b"a" * 250}, baseline="src/legacy.rs\t250\n")
+          assert r5a.returncode == 0, r5a.stdout + r5a.stderr
+          r5b = run_case({"src/legacy.rs": b"a" * 251}, baseline="src/legacy.rs\t250\n")
+          assert r5b.returncode != 0 and "baseline" in r5b.stdout, r5b.stdout + r5b.stderr
+          r5c = run_case({"src/legacy.rs": b"a" * 180}, baseline="src/legacy.rs\t250\n")
+          assert r5c.returncode == 0 and "削除" in r5c.stdout, r5c.stdout + r5c.stderr
+
+          # 6. 除外パターン・対象外拡張子はスキップ
+          r6 = run_case({"gen/api.pb.rs": b"a" * 500, "fixtures/data.js": b"a" * 500, "docs/big.md": b"a" * 500})
+          assert r6.returncode == 0, r6.stdout + r6.stderr
+
+          # 7. 不正 baseline 行は fail-closed
+          r7 = run_case({"src/ok.rs": b"a" * 10}, baseline="invalid_no_tab_line\n")
+          assert r7.returncode != 0, r7.stdout + r7.stderr
+
+          # 8. max_bytes=0 がデフォルトに化けないこと
+          r8 = run_case({"src/huge.rs": b"a" * 60000}, env_overrides={"WARN_BYTES": "0", "MAX_BYTES": "0"})
+          assert r8.returncode == 0, r8.stdout + r8.stderr
+
+          # 9. repo-hygiene.yml が enable_file_size_guard を宣言・委譲していること
+          hyg = yaml.safe_load(pathlib.Path(".github/workflows/repo-hygiene.yml").read_text(encoding="utf-8"))
+          assert "enable_file_size_guard" in hyg.get("on", hyg.get(True, {}))["workflow_call"]["inputs"]
+          assert hyg["jobs"]["file-size-guard"]["uses"] == "./.github/workflows/file-size-guard.yml"
+
+          print("PASS: file-size-guard regression")
           PY
 
   gates-windows:

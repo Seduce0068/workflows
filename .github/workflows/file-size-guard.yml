@@ -1,0 +1,274 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（言語非依存ファイルサイズ検査・ラチェットゲート）。
+#
+# git ls-files で追跡中のソース・スクリプトファイルを走査し、以下を検査する:
+# - 本体コード: warn_bytes（既定 40000 B）で警告、max_bytes（既定 50000 B）超過で fail。
+# - テストコード（tests/・e2e/・*.test.*・*.spec.*・*_test.*・*_spec.*）:
+#   warn_test_bytes（既定 80000 B）で警告、max_test_bytes（既定 0 = 無効）超過で fail。
+# - baseline_path（既定 .github/file-size-baseline.tsv、形式: <path>\t<max_bytes>）:
+#   既存超過ファイルを登録しておくと、記録値を超えた場合のみ fail し、
+#   縮小時は baseline 切り下げ／削除を促す警告を出す（段階導入ラチェット）。
+# 呼び出し側からは次のように参照する:
+#   uses: Seduce0068/workflows/.github/workflows/file-size-guard.yml@v1
+name: File size guard
+
+on:
+  workflow_call:
+    inputs:
+      extensions:
+        description: "検査対象の拡張子（カンマ区切り、ドットなし）"
+        required: false
+        type: string
+        default: "rs,js,mjs,cjs,ts,tsx,jsx,py,sh,lean"
+      warn_bytes:
+        description: "本体コードの警告しきい値（バイト、0 で無効）"
+        required: false
+        type: number
+        default: 40000
+      max_bytes:
+        description: "本体コードの失敗しきい値（バイト、0 で無効）"
+        required: false
+        type: number
+        default: 50000
+      warn_test_bytes:
+        description: "テストコードの警告しきい値（バイト、0 で無効）"
+        required: false
+        type: number
+        default: 80000
+      max_test_bytes:
+        description: "テストコードの失敗しきい値（バイト、0 で無効）"
+        required: false
+        type: number
+        default: 0
+      baseline_path:
+        description: "既存超過ファイルのラチェット baseline TSV パス（<path>\\t<max_bytes>）"
+        required: false
+        type: string
+        default: ".github/file-size-baseline.tsv"
+      exclude_globs:
+        description: "検査除外パターン（カンマ区切り）"
+        required: false
+        type: string
+        default: "*.pb.rs,*.generated.*,*.min.js,*.d.ts,fixtures/**,snapshots/**"
+      runner:
+        description: "実行するランナー（未指定時は vars.CI_RUNNER、それも未設定なら ubuntu-latest）"
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 5
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-file-sizes:
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout_minutes || 5 }}
+    permissions:
+      contents: read
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: ファイルサイズ検査（本体/テスト分離・baseline ラチェット）
+        shell: bash
+        env:
+          EXTENSIONS: ${{ inputs.extensions }}
+          WARN_BYTES: ${{ inputs.warn_bytes }}
+          MAX_BYTES: ${{ inputs.max_bytes }}
+          WARN_TEST_BYTES: ${{ inputs.warn_test_bytes }}
+          MAX_TEST_BYTES: ${{ inputs.max_test_bytes }}
+          BASELINE_PATH: ${{ inputs.baseline_path }}
+          EXCLUDE_GLOBS: ${{ inputs.exclude_globs }}
+        run: |
+          set -euo pipefail
+
+          # pull_request 直接起動時などで inputs.* が空文字になる場合の既定値適用（0 は保持する）
+          EXTENSIONS="${EXTENSIONS:-rs,js,mjs,cjs,ts,tsx,jsx,py,sh,lean}"
+          WARN_BYTES="${WARN_BYTES:-40000}"
+          MAX_BYTES="${MAX_BYTES:-50000}"
+          WARN_TEST_BYTES="${WARN_TEST_BYTES:-80000}"
+          MAX_TEST_BYTES="${MAX_TEST_BYTES:-0}"
+          BASELINE_PATH="${BASELINE_PATH:-.github/file-size-baseline.tsv}"
+          EXCLUDE_GLOBS="${EXCLUDE_GLOBS:-*.pb.rs,*.generated.*,*.min.js,*.d.ts,fixtures/**,snapshots/**}"
+
+          # 数値入力バリデーション（fail-closed）
+          for kv in \
+            "warn_bytes:${WARN_BYTES}" \
+            "max_bytes:${MAX_BYTES}" \
+            "warn_test_bytes:${WARN_TEST_BYTES}" \
+            "max_test_bytes:${MAX_TEST_BYTES}"; do
+            k="${kv%%:*}"
+            v="${kv#*:}"
+            if [[ ! "$v" =~ ^[0-9]+$ ]]; then
+              echo "::error::${k} は 0 以上の整数で指定してください: ${v}" >&2
+              exit 1
+            fi
+          done
+          if [[ "$MAX_BYTES" -gt 0 && "$WARN_BYTES" -gt "$MAX_BYTES" ]]; then
+            echo "::error::warn_bytes (${WARN_BYTES}) は max_bytes (${MAX_BYTES}) 以下にしてください" >&2
+            exit 1
+          fi
+          if [[ "$MAX_TEST_BYTES" -gt 0 && "$WARN_TEST_BYTES" -gt "$MAX_TEST_BYTES" ]]; then
+            echo "::error::warn_test_bytes (${WARN_TEST_BYTES}) は max_test_bytes (${MAX_TEST_BYTES}) 以下にしてください" >&2
+            exit 1
+          fi
+
+          # 拡張子配列の構築
+          ext_list=()
+          IFS=',' read -ra raw_exts <<< "$EXTENSIONS"
+          for raw in "${raw_exts[@]}"; do
+            e="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\.//')"
+            [[ -n "$e" ]] && ext_list+=("$e")
+          done
+          if [[ "${#ext_list[@]}" -eq 0 ]]; then
+            echo "::error::extensions に有効な拡張子が 1 つも指定されていません: ${EXTENSIONS}" >&2
+            exit 1
+          fi
+
+          # 除外グロブ配列の構築
+          exclude_list=()
+          IFS=',' read -ra raw_excludes <<< "$EXCLUDE_GLOBS"
+          for raw in "${raw_excludes[@]}"; do
+            p="$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            p="${p#./}"
+            [[ -n "$p" ]] && exclude_list+=("$p")
+          done
+
+          # baseline TSV 読み込み（<path>\t<max_bytes>、# コメント・空行無視、不正行は fail-closed）
+          declare -A baseline_map=()
+          if [[ -f "$BASELINE_PATH" ]]; then
+            line_no=0
+            while IFS= read -r raw || [[ -n "$raw" ]]; do
+              line_no=$((line_no + 1))
+              raw="${raw%$'\r'}"
+              case "$raw" in
+                ''|'#'*) continue ;;
+              esac
+              if [[ "$raw" =~ ^[[:space:]]*# ]] || [[ "$raw" =~ ^[[:space:]]*$ ]]; then
+                continue
+              fi
+              if [[ "$raw" != *$'\t'* ]]; then
+                echo "::error file=${BASELINE_PATH},line=${line_no}::baseline 行はタブ区切り（<path> TAB <max_bytes>）形式にしてください: ${raw}" >&2
+                exit 1
+              fi
+              b_path="${raw%%$'\t'*}"
+              b_limit="${raw#*$'\t'}"
+              b_path="${b_path#./}"
+              b_limit="$(printf '%s' "$b_limit" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              if [[ -z "$b_path" || ! "$b_limit" =~ ^[0-9]+$ || "$b_limit" -le 0 ]]; then
+                echo "::error file=${BASELINE_PATH},line=${line_no}::baseline のパスまたは上限バイト数が不正です: ${raw}" >&2
+                exit 1
+              fi
+              baseline_map["$b_path"]="$b_limit"
+            done < "$BASELINE_PATH"
+          fi
+
+          has_target_ext() {
+            local lower="${1,,}"
+            local ext
+            for ext in "${ext_list[@]}"; do
+              if [[ "$lower" == *."$ext" ]]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          is_excluded() {
+            local path="$1"
+            local base="${path##*/}"
+            local pat prefix
+            if [[ "${#exclude_list[@]}" -eq 0 ]]; then
+              return 1
+            fi
+            for pat in "${exclude_list[@]}"; do
+              if [[ "$pat" == */'**' ]]; then
+                prefix="${pat%/**}"
+                if [[ "$path" == "$prefix"/* || "$path" == *"/$prefix"/* ]]; then
+                  return 0
+                fi
+              elif [[ "$pat" == */* ]]; then
+                # shellcheck disable=SC2053
+                if [[ "$path" == $pat ]]; then
+                  return 0
+                fi
+              else
+                # shellcheck disable=SC2053
+                if [[ "$base" == $pat ]]; then
+                  return 0
+                fi
+              fi
+            done
+            return 1
+          }
+
+          is_test_file() {
+            local lower="${1,,}"
+            local base="${lower##*/}"
+            case "$lower" in
+              tests/*|*/tests/*|e2e/*|*/e2e/*) return 0 ;;
+            esac
+            case "$base" in
+              *.test.*|*.spec.*|*_test.*|*_spec.*) return 0 ;;
+            esac
+            return 1
+          }
+
+          git rev-parse --is-inside-work-tree >/dev/null
+          checked=0
+          failed=0
+          warned=0
+
+          while IFS= read -r -d '' f; do
+            [[ -f "$f" ]] || continue
+            has_target_ext "$f" || continue
+            is_excluded "$f" && continue
+
+            checked=$((checked + 1))
+            size="$(wc -c < "$f" | tr -d '[:space:]')"
+
+            if is_test_file "$f"; then
+              warn_limit="$WARN_TEST_BYTES"
+              max_limit="$MAX_TEST_BYTES"
+              kind="テスト"
+            else
+              warn_limit="$WARN_BYTES"
+              max_limit="$MAX_BYTES"
+              kind="本体"
+            fi
+
+            if [[ -n "${baseline_map[$f]+x}" ]]; then
+              b_limit="${baseline_map[$f]}"
+              if [[ "$size" -gt "$b_limit" ]]; then
+                echo "::error file=${f}::${f} (${kind}) が baseline 上限を超過しています (${size} B > ${b_limit} B)。機能追加前に分割するか、${BASELINE_PATH} の見直しを行ってください。"
+                failed=1
+              elif [[ "$max_limit" -gt 0 && "$size" -le "$max_limit" ]]; then
+                echo "::warning file=${f}::${f} (${kind}) が共通上限 (${max_limit} B) 以下に縮小されました (${size} B)。${BASELINE_PATH} から削除してください。"
+                warned=$((warned + 1))
+              elif [[ "$size" -lt "$b_limit" ]]; then
+                echo "::warning file=${f}::${f} (${kind}) が baseline (${b_limit} B) より縮小されました (${size} B)。${BASELINE_PATH} の切り下げを推奨します。"
+                warned=$((warned + 1))
+              fi
+              continue
+            fi
+
+            if [[ "$max_limit" -gt 0 && "$size" -gt "$max_limit" ]]; then
+              echo "::error file=${f}::${f} (${kind}) が上限を超過しています (${size} B > ${max_limit} B)。モジュール分割してください（既存負債の段階導入なら ${BASELINE_PATH} へ登録）。"
+              failed=1
+            elif [[ "$warn_limit" -gt 0 && "$size" -gt "$warn_limit" ]]; then
+              echo "::warning file=${f}::${f} (${kind}) が早期警告しきい値を超過しています (${size} B > ${warn_limit} B)。"
+              warned=$((warned + 1))
+            fi
+          done < <(git ls-files -z)
+
+          echo "Checked ${checked} tracked files (src warn=${WARN_BYTES}/max=${MAX_BYTES} B, test warn=${WARN_TEST_BYTES}/max=${MAX_TEST_BYTES} B, warnings=${warned})"
+          if [[ "$failed" -ne 0 ]]; then
+            exit 1
+          fi
