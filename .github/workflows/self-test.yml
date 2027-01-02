@@ -1446,7 +1446,7 @@ jobs:
 
           # 9. repo-hygiene.yml が enable_file_size_guard を宣言・委譲していること
           hyg = yaml.safe_load(pathlib.Path(".github/workflows/repo-hygiene.yml").read_text(encoding="utf-8"))
-          assert "enable_file_size_guard" in hyg["on"]["workflow_call"]["inputs"]
+          assert "enable_file_size_guard" in hyg.get("on", hyg.get(True, {}))["workflow_call"]["inputs"]
           assert hyg["jobs"]["file-size-guard"]["uses"] == "./.github/workflows/file-size-guard.yml"
 
           print("PASS: file-size-guard regression")
