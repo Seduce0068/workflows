@@ -155,7 +155,7 @@ jobs:
                 continue
               fi
               if [[ "$raw" != *$'\t'* ]]; then
-                echo "::error file=${BASELINE_PATH},line=${line_no}::baseline 行は <path>\\t<max_bytes> 形式にしてください: ${raw}" >&2
+                echo "::error file=${BASELINE_PATH},line=${line_no}::baseline 行はタブ区切り（<path> TAB <max_bytes>）形式にしてください: ${raw}" >&2
                 exit 1
               fi
               b_path="${raw%%$'\t'*}"
@@ -195,10 +195,12 @@ jobs:
                   return 0
                 fi
               elif [[ "$pat" == */* ]]; then
+                # shellcheck disable=SC2053
                 if [[ "$path" == $pat ]]; then
                   return 0
                 fi
               else
+                # shellcheck disable=SC2053
                 if [[ "$base" == $pat ]]; then
                   return 0
                 fi
