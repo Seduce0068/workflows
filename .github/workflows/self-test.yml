@@ -999,7 +999,7 @@ jobs:
           hygiene = yaml.safe_load(pathlib.Path(".github/workflows/repo-hygiene.yml").read_text(encoding="utf-8"))
           assert "extra_allowed_harnesses" in hygiene.get("on", hygiene.get(True))["workflow_call"]["inputs"]
           phg_call = hygiene["jobs"]["pr-harness-guard"]["with"]
-          assert phg_call.get("extra_allowed_harnesses") == "${{ inputs.extra_allowed_harnesses }}", phg_call
+          assert phg_call.get("extra_allowed_harnesses") == "$" + "{{ inputs.extra_allowed_harnesses }}", phg_call
 
           print("PASS: pr-harness-guard regression")
           PY
