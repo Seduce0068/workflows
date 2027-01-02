@@ -374,7 +374,7 @@ tools/generated/
 
 ## repo-hygiene.yml
 
-軽量衛生ゲート 5 本（`secret-gates.yml` / `lint-gates.yml` / `pr-harness-guard.yml` / `non-rust-script-guard.yml` / `ci-drift-guard.yml`）を 1 つのエントリポイントに統合した再利用可能ワークフロー（ファサード）。各ゲートは同一コミット内の `./.github/workflows/*.yml` を並列ジョブとして呼び出すため、呼び出し側は 1 箇所の SHA ピン参照に集約できる。
+軽量衛生ゲート 6 本（`secret-gates.yml` / `lint-gates.yml` / `pr-harness-guard.yml` / `non-rust-script-guard.yml` / `ci-drift-guard.yml` / `file-size-guard.yml`）を 1 つのエントリポイントに統合した再利用可能ワークフロー（ファサード）。各ゲートは同一コミット内の `./.github/workflows/*.yml` を並列ジョブとして呼び出すため、呼び出し側は 1 箇所の SHA ピン参照に集約できる。
 
 権限・定期実行要件が異なる `security-gates.yml`、および言語固有の `rust-gates.yml` / `release-wf-check.yml` は分離維持している。
 
@@ -388,7 +388,7 @@ jobs:
       lint_mode: diff
 ```
 
-### 入力（全 14 項目）
+### 入力（全 22 項目）
 
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |
@@ -397,6 +397,7 @@ jobs:
 | `enable_pr_harness_guard` | boolean | `true` | `pr-harness-guard.yml`（PR イベント時のみ）を有効にする |
 | `enable_non_rust_script_guard` | boolean | `false` | 独立ラチェット型の `non-rust-script-guard.yml` を有効にする |
 | `enable_ci_drift_guard` | boolean | `false` | `ci-drift-guard.yml` を有効にする |
+| `enable_file_size_guard` | boolean | `false` | 言語非依存の `file-size-guard.yml`（本体/テスト分離・baseline ラチェット）を有効にする |
 | `lint_mode` | string | `diff` | `lint-gates.yml` の実行モード（`diff` または `full`） |
 | `enable_non_rust_guard_in_lint` | boolean | `true` | `lint-gates.yml` 内蔵の非 Rust スクリプト禁止チェックを有効にする |
 | `allow_bot` | boolean | `true` | `pr-harness-guard.yml` で `bot` トークンを許可する |
@@ -404,6 +405,13 @@ jobs:
 | `non_rust_allowlist_path` | string | `.github/non-rust-allowlist.txt` | `non-rust-script-guard.yml` 用の例外許可リストパス（`enable_non_rust_script_guard: true` 時のみ適用） |
 | `allow_ubuntu_latest` | boolean | `false` | `ci-drift-guard.yml` で `runs-on: ubuntu-latest` を許容する |
 | `expected_workflows_sha` | string | `""` | `ci-drift-guard.yml` で期待する `Seduce0068/workflows` の 40 桁 SHA（空文字でスキップ） |
+| `file_size_extensions` | string | `rs,js,mjs,cjs,ts,tsx,jsx,py,sh,lean` | `file-size-guard.yml` の検査対象拡張子（カンマ区切り） |
+| `file_size_warn_bytes` | number | `40000` | `file-size-guard.yml` の本体コード警告しきい値（バイト） |
+| `file_size_max_bytes` | number | `50000` | `file-size-guard.yml` の本体コード失敗しきい値（バイト） |
+| `file_size_warn_test_bytes` | number | `80000` | `file-size-guard.yml` のテストコード警告しきい値（バイト） |
+| `file_size_max_test_bytes` | number | `0` | `file-size-guard.yml` のテストコード失敗しきい値（バイト、`0` で無効） |
+| `file_size_baseline_path` | string | `.github/file-size-baseline.tsv` | `file-size-guard.yml` のラチェット baseline TSV パス |
+| `file_size_exclude_globs` | string | `*.pb.rs,*.generated.*,*.min.js,*.d.ts,fixtures/**,snapshots/**` | `file-size-guard.yml` の検査除外パターン（カンマ区切り） |
 | `runner` | string | `ubuntu-26.04` | 各ゲートで使用する共通ランナー |
 | `environment` | string | `""` | `secret-gates.yml` に付与する GitHub Environment 名（任意） |
 

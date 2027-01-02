@@ -1,7 +1,7 @@
 # 個人リポジトリ共通の再利用可能ワークフロー（軽量衛生ゲート統合ファサード）。
 #
-# secret-gates / lint-gates / pr-harness-guard / non-rust-script-guard / ci-drift-guard の
-# 5 本を 1 つのエントリポイントから呼び出せるように統合する。
+# secret-gates / lint-gates / pr-harness-guard / non-rust-script-guard / ci-drift-guard /
+# file-size-guard の 6 本を 1 つのエントリポイントから呼び出せるように統合する。
 # - 各ゲートは同一コミット内の `./.github/workflows/*.yml` へ委譲し、並列ジョブとして実行する。
 # - 権限・定期実行要件が異なる security-gates.yml および言語固有の rust-gates.yml /
 #   release-wf-check.yml は分離維持する。
@@ -34,6 +34,11 @@ on:
         default: false
       enable_ci_drift_guard:
         description: "ワークフローのランナー・SHA 固定ドリフト検査（ci-drift-guard.yml）を有効にする"
+        required: false
+        type: boolean
+        default: false
+      enable_file_size_guard:
+        description: "言語非依存のファイルサイズ検査・ラチェットゲート（file-size-guard.yml）を有効にする"
         required: false
         type: boolean
         default: false
@@ -72,6 +77,41 @@ on:
         required: false
         type: string
         default: ""
+      file_size_extensions:
+        description: "file-size-guard.yml の検査対象拡張子（カンマ区切り、ドットなし）"
+        required: false
+        type: string
+        default: "rs,js,mjs,cjs,ts,tsx,jsx,py,sh,lean"
+      file_size_warn_bytes:
+        description: "file-size-guard.yml の本体コード警告しきい値（バイト）"
+        required: false
+        type: number
+        default: 40000
+      file_size_max_bytes:
+        description: "file-size-guard.yml の本体コード失敗しきい値（バイト）"
+        required: false
+        type: number
+        default: 50000
+      file_size_warn_test_bytes:
+        description: "file-size-guard.yml のテストコード警告しきい値（バイト）"
+        required: false
+        type: number
+        default: 80000
+      file_size_max_test_bytes:
+        description: "file-size-guard.yml のテストコード失敗しきい値（バイト、0 で無効）"
+        required: false
+        type: number
+        default: 0
+      file_size_baseline_path:
+        description: "file-size-guard.yml のラチェット baseline TSV パス"
+        required: false
+        type: string
+        default: ".github/file-size-baseline.tsv"
+      file_size_exclude_globs:
+        description: "file-size-guard.yml の検査除外パターン（カンマ区切り）"
+        required: false
+        type: string
+        default: "*.pb.rs,*.generated.*,*.min.js,*.d.ts,fixtures/**,snapshots/**"
       runner:
         description: "各ゲートで使用する共通ランナー"
         required: false
@@ -123,4 +163,17 @@ jobs:
     with:
       allow_ubuntu_latest: ${{ inputs.allow_ubuntu_latest }}
       expected_workflows_sha: ${{ inputs.expected_workflows_sha }}
+      runner: ${{ inputs.runner }}
+
+  file-size-guard:
+    if: ${{ inputs.enable_file_size_guard }}
+    uses: ./.github/workflows/file-size-guard.yml
+    with:
+      extensions: ${{ inputs.file_size_extensions }}
+      warn_bytes: ${{ inputs.file_size_warn_bytes }}
+      max_bytes: ${{ inputs.file_size_max_bytes }}
+      warn_test_bytes: ${{ inputs.file_size_warn_test_bytes }}
+      max_test_bytes: ${{ inputs.file_size_max_test_bytes }}
+      baseline_path: ${{ inputs.file_size_baseline_path }}
+      exclude_globs: ${{ inputs.file_size_exclude_globs }}
       runner: ${{ inputs.runner }}
