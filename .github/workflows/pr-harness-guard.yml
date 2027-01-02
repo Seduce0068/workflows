@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: true
+      extra_allowed_harnesses:
+        description: "既定の正規トークンに加えて追加許可するハーネストークン（カンマ区切り、例: copilot）"
+        required: false
+        type: string
+        default: ""
       runner:
         description: "実行するランナー"
         required: false
@@ -48,6 +53,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BODY: ${{ github.event.pull_request.body }}
           ALLOW_BOT: ${{ inputs.allow_bot }}
+          EXTRA_ALLOWED_HARNESSES: ${{ inputs.extra_allowed_harnesses }}
         run: |
           set -euo pipefail
           tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pr_harness_guard.XXXXXX")"
@@ -104,6 +110,27 @@ jobs:
                       .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
           }
 
+          fn parse_extra_harnesses(raw: &str) -> Result<Vec<String>, String> {
+              let trimmed = raw.trim();
+              if trimmed.is_empty() {
+                  return Ok(Vec::new());
+              }
+              let mut out = Vec::new();
+              for part in trimmed.split(',') {
+                  let token = part.trim();
+                  if !is_valid_token_chars(token) {
+                      return Err(format!(
+                          "Invalid extra_allowed_harnesses token: '{token}' (expected ASCII alphanumeric, '_', or '-')"
+                      ));
+                  }
+                  let normalized = token.to_ascii_lowercase();
+                  if !out.contains(&normalized) {
+                      out.push(normalized);
+                  }
+              }
+              Ok(out)
+          }
+
           fn parse_strict_single(line: &str, key_colon: &str) -> Option<String> {
               let prefix = line.get(..key_colon.len())?;
               if !prefix.eq_ignore_ascii_case(key_colon) {
@@ -148,10 +175,26 @@ jobs:
               let allow_bot = env::var("ALLOW_BOT")
                   .unwrap_or_else(|_| "true".to_string())
                   .eq_ignore_ascii_case("true");
+              let extra_raw = env::var("EXTRA_ALLOWED_HARNESSES").unwrap_or_default();
+              let extra_harnesses = match parse_extra_harnesses(&extra_raw) {
+                  Ok(tokens) => tokens,
+                  Err(err) => {
+                      println!("::error::{err}");
+                      process::exit(1);
+                  }
+              };
 
-              let mut allowed = vec!["dsh", "agy", "opencode", "gemini", "human", "claude"];
+              let mut allowed: Vec<String> = ["dsh", "agy", "opencode", "gemini", "human", "claude"]
+                  .into_iter()
+                  .map(str::to_string)
+                  .collect();
               if allow_bot {
-                  allowed.push("bot");
+                  allowed.push("bot".to_string());
+              }
+              for token in extra_harnesses {
+                  if !allowed.contains(&token) {
+                      allowed.push(token);
+                  }
               }
               let allowed_str = allowed.join("|");
 
@@ -193,7 +236,7 @@ jobs:
               let mut parsed = Vec::new();
               for line in &raw_lines {
                   match parse_strict_single(line, "author-harness:") {
-                      Some(tok) if allowed.contains(&tok.as_str()) => parsed.push(tok),
+                      Some(tok) if allowed.contains(&tok) => parsed.push(tok),
                       _ => {
                           println!(
                               "::error::Invalid Author-Harness declaration: '{line}'. Use exact canonical token 'Author-Harness: <{allowed_str}>' (no aliases like gemini-task/antigravity, no backticks/bullets/parentheticals)."
@@ -213,7 +256,7 @@ jobs:
               let mut co_authors = BTreeSet::new();
               for line in &raw_co_author_lines {
                   match parse_strict_list(line, "co-author-harness:") {
-                      Some(tokens) if tokens.iter().all(|tok| allowed.contains(&tok.as_str())) => {
+                      Some(tokens) if tokens.iter().all(|tok| allowed.contains(tok)) => {
                           for tok in tokens {
                               co_authors.insert(tok);
                           }

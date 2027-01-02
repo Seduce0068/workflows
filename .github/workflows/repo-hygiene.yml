@@ -52,6 +52,11 @@ on:
         required: false
         type: boolean
         default: true
+      extra_allowed_harnesses:
+        description: "pr-harness-guard.yml で追加許可するハーネストークン（カンマ区切り、例: copilot）"
+        required: false
+        type: string
+        default: ""
       non_rust_allowlist_path:
         description: "non-rust-script-guard.yml の例外許可リストパス"
         required: false
@@ -102,6 +107,7 @@ jobs:
     uses: ./.github/workflows/pr-harness-guard.yml
     with:
       allow_bot: ${{ inputs.allow_bot }}
+      extra_allowed_harnesses: ${{ inputs.extra_allowed_harnesses }}
       runner: ${{ inputs.runner }}
 
   non-rust-script-guard:
