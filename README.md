@@ -213,7 +213,8 @@ jobs:
 クロスハーネスレビューにおける PR 本文の `Author-Harness:` 申告を厳格検証するゲート。
 書き出し時の表記揺れ（別名・バッククォート・箇条書き・括弧追記・複数重複競合）を CI で防止する。
 
-許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
+既定で許可される正規トークン（小文字固定）: `dsh` / `agy` / `opencode` / `gemini` / `human` / `claude`（`allow_bot: true` 時は `bot` も許可）。
+任意入力 `extra_allowed_harnesses`（カンマ区切り）を指定すると、`Author-Harness:` / `Co-Author-Harness:` の双方で追加トークンを許可できる（ASCII 英数字・`_`・`-` のみ、小文字正規化、空要素・不正文字・`allow_bot: false` 時の `bot` 指定は fail-closed）。
 モデル名や実行環境は混ぜず、`Author-Model:` や `Author-Env:` など別行へ分離する。
 
 ### DSH minor-fix fast-path 運用メモ
@@ -387,7 +388,7 @@ jobs:
       lint_mode: diff
 ```
 
-### 入力（全 13 項目）
+### 入力（全 14 項目）
 
 | 名前 | 型 | 既定 | 説明 |
 | --- | --- | --- | --- |

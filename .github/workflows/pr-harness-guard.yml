@@ -184,6 +184,11 @@ jobs:
                   }
               };
 
+              if !allow_bot && extra_harnesses.iter().any(|t| t == "bot") {
+                  println!("::error::Conflicting configuration: allow_bot is false but extra_allowed_harnesses contains 'bot'.");
+                  process::exit(1);
+              }
+
               let mut allowed: Vec<String> = ["dsh", "agy", "opencode", "gemini", "human", "claude"]
                   .into_iter()
                   .map(str::to_string)
